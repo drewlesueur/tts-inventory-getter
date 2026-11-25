@@ -61,7 +61,7 @@ type frankmanFeedVehicle struct {
 	Transmission string `json:"transmission"`
 	URL          string `json:"url"`
 	Image        string `json:"image"`
-	Certified    *bool  `json:"fmc_certified"`
+	Certified    json.RawMessage `json:"fmc_certified"`
 }
 
 func decodeFrankmanInventory(body []byte, dealerID string, certifiedOnly bool) ([]model.InventoryItem, error) {
@@ -95,11 +95,12 @@ func decodeFrankmanInventory(body []byte, dealerID string, certifiedOnly bool) (
 		}
 		seenVINs[vin], seenStocks[stockKey] = true, true
 		if certifiedOnly {
-			if row.Certified == nil {
-				return nil, fmt.Errorf("missing FMC Certified status for stock %q", stock)
-			}
-			if !*row.Certified {
+			switch string(row.Certified) {
+			case "true":
+			case "false":
 				continue
+			default:
+				return nil, fmt.Errorf("missing or invalid FMC Certified status for stock %q", stock)
 			}
 		}
 		var images []string
