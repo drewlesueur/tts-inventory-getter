@@ -27,11 +27,20 @@ func isFrankmanURL(u *url.URL) bool {
 	return host == "frankmanmotors.com" || host == "www.frankmanmotors.com"
 }
 
-// IsFrankmanInventoryURL identifies the unfiltered Frankman inventory source.
-func IsFrankmanInventoryURL(raw string) bool {
+// FrankmanInventoryScope recognizes the full and FMC Certified inventory URLs.
+func FrankmanInventoryScope(raw string) (certifiedOnly, supported bool) {
 	u, err := url.Parse(strings.TrimSpace(raw))
-	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && isFrankmanURL(u) &&
-		u.RawQuery == "" && strings.TrimSuffix(u.EscapedPath(), "/") == "/inventory"
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || !isFrankmanURL(u) ||
+		strings.TrimSuffix(u.EscapedPath(), "/") != "/inventory" {
+		return false, false
+	}
+	if u.RawQuery == "" {
+		return false, true
+	}
+	query, err := url.ParseQuery(u.RawQuery)
+	condition := query["condition"]
+	certified := err == nil && len(query) == 1 && len(condition) == 1 && condition[0] == "certified"
+	return certified, certified
 }
 
 type frankmanFeedVehicle struct {
@@ -52,9 +61,10 @@ type frankmanFeedVehicle struct {
 	Transmission string `json:"transmission"`
 	URL          string `json:"url"`
 	Image        string `json:"image"`
+	Certified    *bool  `json:"fmc_certified"`
 }
 
-func decodeFrankmanInventory(body []byte, dealerID string) ([]model.InventoryItem, error) {
+func decodeFrankmanInventory(body []byte, dealerID string, certifiedOnly bool) ([]model.InventoryItem, error) {
 	var feed struct {
 		Count    *int                  `json:"count"`
 		Vehicles []frankmanFeedVehicle `json:"vehicles"`
@@ -84,6 +94,14 @@ func decodeFrankmanInventory(body []byte, dealerID string) ([]model.InventoryIte
 			return nil, fmt.Errorf("invalid listing URL for stock %q", stock)
 		}
 		seenVINs[vin], seenStocks[stockKey] = true, true
+		if certifiedOnly {
+			if row.Certified == nil {
+				return nil, fmt.Errorf("missing FMC Certified status for stock %q", stock)
+			}
+			if !*row.Certified {
+				continue
+			}
+		}
 		var images []string
 		if row.Image != "" {
 			images = []string{row.Image}
@@ -103,7 +121,7 @@ func decodeFrankmanInventory(body []byte, dealerID string) ([]model.InventoryIte
 }
 
 // FetchFrankmanInventory reads the complete public feed before returning any items.
-func FetchFrankmanInventory(ctx context.Context, dealerID string) ([]model.InventoryItem, error) {
+func FetchFrankmanInventory(ctx context.Context, dealerID string, certifiedOnly bool) ([]model.InventoryItem, error) {
 	client := &http.Client{
 		Timeout: 30 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -130,5 +148,5 @@ func FetchFrankmanInventory(ctx context.Context, dealerID string) ([]model.Inven
 	if len(body) > maxFeedBytes {
 		return nil, fmt.Errorf("inventory feed exceeded size limit")
 	}
-	return decodeFrankmanInventory(body, dealerID)
+	return decodeFrankmanInventory(body, dealerID, certifiedOnly)
 }

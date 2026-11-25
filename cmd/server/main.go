@@ -259,7 +259,7 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 		_, useCache := cacheOnly[store.NormalizeURLKey(p.URL)]
 		// Frankman's public feed is a different endpoint from the listing page.
 		// A cached listing-page scrape may contain only a subset of its vehicles.
-		frankman := scrape.IsFrankmanInventoryURL(p.URL)
+		certifiedOnly, frankman := scrape.FrankmanInventoryScope(p.URL)
 		if !frankman && template.RequiresLiveInventory() && useCache {
 			event.Message = "Cache-only configuration prevents a fresh inventory pull and current in-transit counts"
 			return
@@ -270,7 +270,7 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 			}
 		}
 		if frankman {
-			items, err := scrape.FetchFrankmanInventory(diagnosticContext, p.DealershipID)
+			items, err := scrape.FetchFrankmanInventory(diagnosticContext, p.DealershipID, certifiedOnly)
 			if err != nil {
 				event.Message = "Frankman inventory feed: " + err.Error()
 				return
