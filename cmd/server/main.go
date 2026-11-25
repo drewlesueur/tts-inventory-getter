@@ -257,16 +257,29 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 		// bot-protected on this host are served from the synced cache.
 		template, _ := siteLoader.LoadByName(sites.CacheKeyForSourceURL(p.URL))
 		_, useCache := cacheOnly[store.NormalizeURLKey(p.URL)]
-		if template.RequiresLiveInventory() && useCache {
+		// Frankman's public feed is a different endpoint from the listing page.
+		// A cached listing-page scrape may contain only a subset of its vehicles.
+		frankman := scrape.IsFrankmanInventoryURL(p.URL)
+		if !frankman && template.RequiresLiveInventory() && useCache {
 			event.Message = "Cache-only configuration prevents a fresh inventory pull and current in-transit counts"
 			return
 		}
-		if !useCache && !template.RequiresLiveInventory() {
+		if !frankman && !useCache && !template.RequiresLiveInventory() {
 			if flagged, ferr := resultStore.IsProtectedURL(context.Background(), p.URL); ferr == nil && flagged {
 				useCache = true
 			}
 		}
-		if useCache {
+		if frankman {
+			items, err := scrape.FetchFrankmanInventory(diagnosticContext, p.DealershipID)
+			if err != nil {
+				event.Message = "Frankman inventory feed: " + err.Error()
+				return
+			}
+			res.Items = items
+			event.Status = "success"
+			event.Message = ""
+			diagnostics.Add(model.DiagnosticEvent{Stage: "inventory_feed", Method: "frankman", URL: p.URL, Count: len(items)})
+		} else if useCache {
 			cached, cerr := resultStore.GetCachedInventory(context.Background(), p.URL)
 			if cerr != nil {
 				logger.Warn("cache-first url has no cached inventory, skipping",
