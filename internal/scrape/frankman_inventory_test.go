@@ -39,6 +39,18 @@ func TestFrankmanCertificationStrictOnlyForFilteredScope(t *testing.T) {
 	}
 }
 
+func TestFrankmanFeedExpiresAtFortyEightHours(t *testing.T) {
+	generated := time.Date(2026, time.November, 26, 2, 0, 0, 0, time.UTC)
+	deadline := generated.Add(48 * time.Hour)
+	feed := []byte(`{"count":0,"generated":"` + generated.Format(time.RFC3339) + `","vehicles":[]}`)
+	if _, validUntil, err := decodeFrankmanInventory(feed, "dealer", false, deadline.Add(-time.Nanosecond)); err != nil || !validUntil.Equal(deadline) {
+		t.Fatalf("valid feed immediately before deadline: valid until %v, error %v", validUntil, err)
+	}
+	if _, _, err := decodeFrankmanInventory(feed, "dealer", false, deadline); err == nil {
+		t.Fatal("feed accepted at its expiry deadline")
+	}
+}
+
 func BenchmarkFrankmanFeedDecode(b *testing.B) {
 	path := os.Getenv("FRANKMAN_TEST_SNAPSHOT")
 	if path == "" {

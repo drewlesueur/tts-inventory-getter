@@ -899,6 +899,17 @@ func (s *Server) handleScrapeRun(w http.ResponseWriter, r *http.Request) {
 	}
 
 	result := s.scraper.ScrapeOnceWithOptions(ctx, req.URL, site, scrapeOpts)
+	if frankman && (len(result.Errors) > 0 || !time.Now().Before(result.FrankmanValidUntil)) {
+		message := firstErrorMessage(result.Errors)
+		if message == "" {
+			message = "Frankman inventory expired during the scrape"
+		}
+		runActivity.FailureReason = message
+		runActivity.Errors = result.Errors
+		runActivity.ErrorCount = 1
+		writeJSON(w, http.StatusBadGateway, runDiagnosticErrorResponse("FRANKMAN_FEED_FAILED", errors.New(message), diagnostics, runActivity.ResultID))
+		return
+	}
     runActivity.Items=result.Items
     runActivity.Errors=result.Errors
     runActivity.ErrorCount=len(result.Errors)

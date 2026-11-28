@@ -217,6 +217,28 @@ func TestFrankmanPreviewAndScheduledImport(t *testing.T) {
 		t.Fatalf("retry should remain in progress for the preview: %s", retry.Body.String())
 	}
 	var lastPreviewID string
+	runDirect := func(source string) *httptest.ResponseRecorder {
+		t.Helper()
+		body, _ := json.Marshal(map[string]string{"dealershipId": "preview", "url": source})
+		return request(http.MethodPost, "/v1/scrape/run", body)
+	}
+	checkDirectFailure := func(source string, reason string) {
+		t.Helper()
+		res := runDirect(source)
+		var result struct {
+			Status string `json:"status"`
+			Items []model.InventoryItem `json:"items"`
+			Error struct {
+				Code string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if res.Code != http.StatusBadGateway || json.Unmarshal(res.Body.Bytes(), &result) != nil ||
+			result.Status != "error" || len(result.Items) != 0 || result.Error.Code != "FRANKMAN_FEED_FAILED" ||
+			!strings.Contains(result.Error.Message, reason) {
+			t.Fatalf("invalid direct scrape failure for %s: %d %s", source, res.Code, res.Body.String())
+		}
+	}
 	preview := func(source string) model.ScrapeResult {
 		t.Helper()
 		body, _ := json.Marshal(map[string]string{"dealershipId": "preview", "sourceUrl": source})
@@ -308,6 +330,21 @@ func TestFrankmanPreviewAndScheduledImport(t *testing.T) {
 		}
 		t.Logf("scheduled %s: %d", page.DealershipID, len(imported.Items))
 	}
+	for _, source := range []string{frankmanSource, frankmanCertifiedSource, unrelatedSource} {
+		res := runDirect(source)
+		var result struct {
+			Source string `json:"source"`
+			Items []model.InventoryItem `json:"items"`
+		}
+		if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &result) != nil {
+			t.Fatalf("direct scrape %s failed: %d %s", source, res.Code, res.Body.String())
+		}
+		checkItems(source, result.Items)
+		if source == unrelatedSource && result.Source != "cache" {
+			t.Fatalf("unrelated direct scrape skipped cache: %s", res.Body.String())
+		}
+		t.Logf("direct scrape %s: %d", source, len(result.Items))
+	}
 
 	// A stale but structurally complete snapshot must fail both pull scopes.
 	feed.Generated = originalTimestamp
@@ -316,6 +353,7 @@ func TestFrankmanPreviewAndScheduledImport(t *testing.T) {
 	}
 	response.Store(encode())
 	for _, source := range []string{frankmanSource, frankmanCertifiedSource} {
+		checkDirectFailure(source, "48 hours old")
 		result := preview(source)
 		if result.Status != model.RunStatusFailed || len(result.Items) != 0 || !strings.Contains(result.FailureReason, "48 hours old") {
 			t.Fatalf("stale feed reached %s preview: %+v", source, result)
@@ -330,6 +368,7 @@ func TestFrankmanPreviewAndScheduledImport(t *testing.T) {
 	feed.Count++
 	response.Store(encode())
 	for _, source := range []string{frankmanSource, frankmanCertifiedSource} {
+		checkDirectFailure(source, "reports a count")
 		if result := preview(source); result.Status != model.RunStatusFailed || len(result.Items) != 0 {
 			t.Fatalf("incomplete feed reached %s preview", source)
 		}

@@ -86,8 +86,9 @@ func decodeFrankmanInventory(body []byte, dealerID string, certifiedOnly bool, n
 	if err != nil || generated.After(now.Add(5*time.Minute)) {
 		return nil, time.Time{}, fmt.Errorf("inventory feed has an invalid generation timestamp")
 	}
-	if now.Sub(generated) > frankmanMaxFeedAge {
-		return nil, time.Time{}, fmt.Errorf("inventory feed generated at %s is more than 48 hours old", generated.UTC().Format(time.RFC3339))
+	deadline := generated.Add(frankmanMaxFeedAge)
+	if !now.Before(deadline) {
+		return nil, time.Time{}, fmt.Errorf("inventory feed generated at %s is 48 hours old or older", generated.UTC().Format(time.RFC3339))
 	}
 	seenVINs := make(map[string]bool, len(feed.Vehicles))
 	seenStocks := make(map[string]bool, len(feed.Vehicles))
@@ -137,7 +138,7 @@ func decodeFrankmanInventory(body []byte, dealerID string, certifiedOnly bool, n
 			Image: row.Image, PrimaryImage: row.Image, Images: images, PhotoURLs: images,
 		})
 	}
-	return items, generated.Add(frankmanMaxFeedAge), nil
+	return items, deadline, nil
 }
 
 // FetchFrankmanInventory reads the complete public feed before returning any items.
