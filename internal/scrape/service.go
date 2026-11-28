@@ -135,6 +135,14 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
         result.Diagnostics = diagnostics.Snapshot()
     }()
 	reportProgress(opts, "started", 0)
+	if certifiedOnly, frankman := FrankmanInventoryScope(sourceURL); frankman {
+		items, deadline, err := fetchFrankmanInventory(ctx, opts.DealershipID, certifiedOnly)
+		if err != nil {
+			return RunResult{Errors: []model.StructuredError{{Code: "FRANKMAN_FEED_FAILED", Message: err.Error()}}}
+		}
+		diagnostics.Add(model.DiagnosticEvent{Stage: "inventory_feed", Method: "frankman", URL: sourceURL, Count: len(items)})
+		return RunResult{Items: items, FrankmanValidUntil: deadline}
+	}
 	if config.IsCarvinATXInventoryURL(sourceURL) {
 		return s.scrapeCarvinATX(ctx, sourceURL, site, opts)
 	}

@@ -16,6 +16,9 @@ import (
 
 const frankmanInventoryFeedURL = "https://frankmanmotors.com/ai/inventory.json"
 
+// Inventory changes daily. Allow one missed daily refresh before rejecting the snapshot.
+const frankmanMaxFeedAge = 48 * time.Hour
+
 // Match TapToSign's inventory importer, which strips non-ASCII-alphanumeric characters before uppercasing.
 var frankmanStockSeparators = regexp.MustCompile(`[^A-Za-z0-9]`)
 
@@ -64,44 +67,60 @@ type frankmanFeedVehicle struct {
 	Certified    json.RawMessage `json:"fmc_certified"`
 }
 
-func decodeFrankmanInventory(body []byte, dealerID string, certifiedOnly bool) ([]model.InventoryItem, error) {
+func decodeFrankmanInventory(body []byte, dealerID string, certifiedOnly bool, now time.Time) ([]model.InventoryItem, time.Time, error) {
 	var feed struct {
 		Count    *int                  `json:"count"`
 		Vehicles []frankmanFeedVehicle `json:"vehicles"`
+		Generated string               `json:"generated"`
 	}
 	if err := json.Unmarshal(body, &feed); err != nil {
-		return nil, fmt.Errorf("invalid inventory feed: %w", err)
+		return nil, time.Time{}, fmt.Errorf("invalid inventory feed: %w", err)
 	}
 	if feed.Count == nil || feed.Vehicles == nil {
-		return nil, fmt.Errorf("inventory feed is missing the vehicle count or list")
+		return nil, time.Time{}, fmt.Errorf("inventory feed is missing the vehicle count or list")
 	}
 	if *feed.Count != len(feed.Vehicles) {
-		return nil, fmt.Errorf("inventory feed contains %d vehicles and reports a count of %d", len(feed.Vehicles), *feed.Count)
+		return nil, time.Time{}, fmt.Errorf("inventory feed contains %d vehicles and reports a count of %d", len(feed.Vehicles), *feed.Count)
 	}
-	items := make([]model.InventoryItem, 0, len(feed.Vehicles))
+	generated, err := time.Parse(time.RFC3339, feed.Generated)
+	if err != nil || generated.After(now.Add(5*time.Minute)) {
+		return nil, time.Time{}, fmt.Errorf("inventory feed has an invalid generation timestamp")
+	}
+	if now.Sub(generated) > frankmanMaxFeedAge {
+		return nil, time.Time{}, fmt.Errorf("inventory feed generated at %s is more than 48 hours old", generated.UTC().Format(time.RFC3339))
+	}
 	seenVINs := make(map[string]bool, len(feed.Vehicles))
 	seenStocks := make(map[string]bool, len(feed.Vehicles))
-	for _, row := range feed.Vehicles {
+	// Validate even the rows that will be excluded from a Certified pull.
+	for i := range feed.Vehicles {
+		row := &feed.Vehicles[i]
 		vin := strings.ToUpper(strings.TrimSpace(row.VIN))
 		stock := strings.TrimSpace(row.Stock)
 		stockKey := strings.ToUpper(frankmanStockSeparators.ReplaceAllString(stock, ""))
 		if vin == "" || stockKey == "" || seenVINs[vin] || seenStocks[stockKey] {
-			return nil, fmt.Errorf("missing or duplicate vehicle identity for VIN %q and stock %q", vin, stock)
+			return nil, time.Time{}, fmt.Errorf("missing or duplicate vehicle identity for VIN %q and stock %q", vin, stock)
 		}
 		detail, err := url.Parse(row.URL)
 		if err != nil || detail.Scheme != "https" || !isFrankmanURL(detail) || strings.Contains(vin, "/") ||
 			!strings.EqualFold(strings.TrimSuffix(detail.Path, "/"), "/listing/"+vin) {
-			return nil, fmt.Errorf("invalid listing URL for stock %q", stock)
+			return nil, time.Time{}, fmt.Errorf("invalid listing URL for stock %q", stock)
 		}
 		seenVINs[vin], seenStocks[stockKey] = true, true
 		if certifiedOnly {
 			switch string(row.Certified) {
-			case "true":
-			case "false":
-				continue
+			case "true", "false":
 			default:
-				return nil, fmt.Errorf("missing or invalid FMC Certified status for stock %q", stock)
+				return nil, time.Time{}, fmt.Errorf("missing or invalid FMC Certified status for stock %q", stock)
 			}
+		}
+		row.VIN, row.Stock = vin, stock
+	}
+
+	items := make([]model.InventoryItem, 0, len(feed.Vehicles))
+	for i := range feed.Vehicles {
+		row := &feed.Vehicles[i]
+		if certifiedOnly && string(row.Certified) == "false" {
+			continue
 		}
 		var images []string
 		if row.Image != "" {
@@ -109,20 +128,25 @@ func decodeFrankmanInventory(body []byte, dealerID string, certifiedOnly bool) (
 		}
 		price := row.Price.String()
 		items = append(items, model.InventoryItem{
-			DealerID: dealerID, VIN: vin, StockID: stock, Stock: stock,
+			DealerID: dealerID, VIN: row.VIN, StockID: row.Stock, Stock: row.Stock,
 			URL: row.URL, Website: row.URL, Title: row.Name,
 			Year: row.Year.String(), Make: row.Make, Model: row.Model, Style: row.Trim,
 			Price: price, VehicleListPrice: price, Mileage: row.Mileage.String(),
 			Color: row.Color, BodyType: row.Body, FuelType: row.Fuel, Engine: row.Engine,
 			DriveType: row.Drivetrain, Transmission: row.Transmission,
-			PrimaryImage: row.Image, Images: images, PhotoURLs: images,
+			Image: row.Image, PrimaryImage: row.Image, Images: images, PhotoURLs: images,
 		})
 	}
-	return items, nil
+	return items, generated.Add(frankmanMaxFeedAge), nil
 }
 
 // FetchFrankmanInventory reads the complete public feed before returning any items.
 func FetchFrankmanInventory(ctx context.Context, dealerID string, certifiedOnly bool) ([]model.InventoryItem, error) {
+	items, _, err := fetchFrankmanInventory(ctx, dealerID, certifiedOnly)
+	return items, err
+}
+
+func fetchFrankmanInventory(ctx context.Context, dealerID string, certifiedOnly bool) ([]model.InventoryItem, time.Time, error) {
 	client := &http.Client{
 		Timeout: 30 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
@@ -131,23 +155,24 @@ func FetchFrankmanInventory(ctx context.Context, dealerID string, certifiedOnly 
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, frankmanInventoryFeedURL, nil)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
+	req.Header.Set("Cache-Control", "no-cache")
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("inventory feed returned HTTP %d", resp.StatusCode)
+		return nil, time.Time{}, fmt.Errorf("inventory feed returned HTTP %d", resp.StatusCode)
 	}
 	const maxFeedBytes = 4 << 20
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxFeedBytes+1))
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	if len(body) > maxFeedBytes {
-		return nil, fmt.Errorf("inventory feed exceeded size limit")
+		return nil, time.Time{}, fmt.Errorf("inventory feed exceeded size limit")
 	}
-	return decodeFrankmanInventory(body, dealerID, certifiedOnly)
+	return decodeFrankmanInventory(body, dealerID, certifiedOnly, time.Now())
 }

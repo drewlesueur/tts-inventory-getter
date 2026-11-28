@@ -185,6 +185,7 @@ func main() {
 }
 
 type scrapedPage struct {
+	frankmanValidUntil time.Time
 	page  inventoryapi.PageEntry
 	items []model.InventoryItem
     resultID string
@@ -259,7 +260,7 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 		_, useCache := cacheOnly[store.NormalizeURLKey(p.URL)]
 		// Frankman's public feed is a different endpoint from the listing page.
 		// A cached listing-page scrape may contain only a subset of its vehicles.
-		certifiedOnly, frankman := scrape.FrankmanInventoryScope(p.URL)
+		_, frankman := scrape.FrankmanInventoryScope(p.URL)
 		if !frankman && template.RequiresLiveInventory() && useCache {
 			event.Message = "Cache-only configuration prevents a fresh inventory pull and current in-transit counts"
 			return
@@ -270,15 +271,17 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 			}
 		}
 		if frankman {
-			items, err := scrape.FetchFrankmanInventory(diagnosticContext, p.DealershipID, certifiedOnly)
-			if err != nil {
-				event.Message = "Frankman inventory feed: " + err.Error()
+			runCtx, cancel := context.WithTimeout(diagnosticContext, cfg.DefaultRunTimeout())
+			res = scraper.ScrapeOnceWithOptions(runCtx, p.URL, config.SiteConfig{Name: "frankman"}, scrape.Options{
+				DealershipID: p.DealershipID,
+			})
+			cancel()
+			if len(res.Errors) > 0 {
+				event.Message = "Frankman inventory feed: " + res.Errors[0].Message
 				return
 			}
-			res.Items = items
 			event.Status = "success"
 			event.Message = ""
-			diagnostics.Add(model.DiagnosticEvent{Stage: "inventory_feed", Method: "frankman", URL: p.URL, Count: len(items)})
 		} else if useCache {
 			cached, cerr := resultStore.GetCachedInventory(context.Background(), p.URL)
 			if cerr != nil {
@@ -363,7 +366,7 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 		}
 
 		recorded=true
-        out = append(out, scrapedPage{page: p, items: res.Items,resultID:record.ResultID,diagnostics:diagnostics})
+        out = append(out, scrapedPage{page: p, items: res.Items,resultID:record.ResultID,diagnostics:diagnostics,frankmanValidUntil:res.FrankmanValidUntil})
         }()
 	}
 	return out
@@ -446,7 +449,23 @@ func runScheduledUpsertWithPages(logger *zap.Logger, cfg config.Config, scraper 
 		}
 		postCtx, postCancel := context.WithTimeout(context.Background(), 60*time.Second)
         importStarted:=time.Now()
-        importErr := invClient.UpsertInventoryWithActivity(postCtx, sp.page.AccountID, sp.page.DealershipID, items, "scheduled", sp.page.URL)
+		var importErr error
+		if _, frankman := scrape.FrankmanInventoryScope(sp.page.URL); frankman {
+			var receipt string
+			// The schedule scrapes all dealers before it sends imports. The
+			// provider snapshot can age out while another dealer is scraping.
+			receipt, importErr = inventoryapi.SignFrankmanInventory(cfg.ServiceKey, sp.page.DealershipID, sp.page.URL, sp.items, sp.frankmanValidUntil)
+			if importErr == nil {
+				importErr = invClient.UpsertInventoryWithReceipt(postCtx, sp.page.AccountID, sp.page.DealershipID, sp.items, "scheduled", sp.page.URL, receipt)
+			} else if err := invClient.ReportActivity(sp.page.DealershipID, sp.page.AccountID, inventoryapi.Activity{
+				ID: uuid.NewString(), Phase: "import", Trigger: "scheduled", Status: "failed",
+				SourceURL: sp.page.URL, StartedAt: importStarted.UTC().Format(time.RFC3339Nano), Message: importErr.Error(),
+			}); err != nil {
+				logger.Warn("Frankman import activity report failed", zap.Error(err))
+			}
+		} else {
+			importErr = invClient.UpsertInventoryWithActivity(postCtx, sp.page.AccountID, sp.page.DealershipID, items, "scheduled", sp.page.URL)
+		}
         postCancel()
         message:="Import acknowledged"; if importErr!=nil {message=importErr.Error()}
         sp.diagnostics.Add(model.DiagnosticEvent{Stage:"import",URL:sp.page.URL,Count:len(items),DurationMS:time.Since(importStarted).Milliseconds(),Message:message})

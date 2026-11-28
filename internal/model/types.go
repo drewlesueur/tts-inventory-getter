@@ -18,6 +18,7 @@ type InventoryItem struct {
 	Model             string   `json:"model"`
 	Color             string   `json:"color"`
 	VIN               string   `json:"vin"`
+	Image             string   `json:"image,omitempty"`
 	PrimaryImage      string   `json:"primaryImage"`
 	Images            []string `json:"images"`
 	PhotoURLs         []string `json:"photoURLs"`

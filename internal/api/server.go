@@ -126,7 +126,7 @@ func (s *Server) handleTapToSignUpsert(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
-	if err := s.invClient.UpsertInventoryWithActivity(ctx, req.AccountID, req.DealershipID, items, inventoryActivityTrigger(req.ActivityTrigger), ""); err != nil {
+	if err := s.invClient.UpsertInventoryWithReceipt(ctx, req.AccountID, req.DealershipID, items, inventoryActivityTrigger(req.ActivityTrigger), req.SourceURL, req.FrankmanReceipt); err != nil {
 		s.logger.Error("taptosign upsert failed", zap.String("accountId", req.AccountID), zap.String("dealershipId", req.DealershipID), zap.Error(err))
 		writeJSON(w, http.StatusBadGateway, model.ErrorResponse("UPSERT_FAILED", err.Error()))
 		return
@@ -191,27 +191,32 @@ func (s *Server) handleScrapeOnce(w http.ResponseWriter, r *http.Request) {
 	diagnosticContext, diagnostics := scrape.WithDiagnostics(r.Context())
     diagnostics.Add(model.DiagnosticEvent{Stage:"request",URL:req.SourceURL,Message:"scrape-once"})
     cacheKey := scrapeOnceCacheKey(req.DealershipID, req.SourceURL)
-	existing, existingErr := s.store.FindByIdempotency(r.Context(), cacheKey)
+	_, frankman := scrape.FrankmanInventoryScope(req.SourceURL)
 	site, siteErr := s.resolveSiteConfig(diagnosticContext, req)
-	if existingErr == nil {
-		fresh := isFreshScrapeCache(existing, time.Now().UTC())
-		if siteErr == nil {
-			fresh = isFreshScrapeCacheForSite(existing, site, time.Now().UTC())
+	if !frankman {
+		existing, existingErr := s.store.FindByIdempotency(r.Context(), cacheKey)
+		if existingErr == nil {
+			fresh := isFreshScrapeCache(existing, time.Now().UTC())
+			if siteErr == nil {
+				fresh = isFreshScrapeCacheForSite(existing, site, time.Now().UTC())
+			}
+			if fresh {
+				reused := existing
+				reused.ResultID = uuid.NewString()
+				reused.Status = "cached"
+				reused.StartedAt = time.Now().UTC()
+				reused.FinishedAt = reused.StartedAt
+				reused.FailureReason = "Reused completed scrape from " + existing.FinishedAt.UTC().Format(time.RFC3339)
+				s.reportScrapeActivity(reused, scrapeActivityTrigger(req.Options))
+				diagnostics.Add(model.DiagnosticEvent{Stage:"cache",URL:req.SourceURL,Message:"Reused completed scrape from "+existing.FinishedAt.UTC().Format(time.RFC3339)})
+				existing.Diagnostics = diagnostics.Snapshot()
+				writeJSON(w, http.StatusOK, resultResponse(existing))
+				return
+			}
 		}
-		if fresh {
-            reused := existing
-            reused.ResultID = uuid.NewString(); reused.Status = "cached"
-            reused.StartedAt = time.Now().UTC(); reused.FinishedAt = reused.StartedAt
-            reused.FailureReason = "Reused completed scrape from " + existing.FinishedAt.UTC().Format(time.RFC3339)
-            s.reportScrapeActivity(reused, scrapeActivityTrigger(req.Options))
-			diagnostics.Add(model.DiagnosticEvent{Stage:"cache",URL:req.SourceURL,Message:"Reused completed scrape from "+existing.FinishedAt.UTC().Format(time.RFC3339)})
-            existing.Diagnostics=diagnostics.Snapshot()
-            writeJSON(w, http.StatusOK, resultResponse(existing))
+		if s.serveCacheOnlyScrapeOnce(w, r.WithContext(diagnosticContext), req.DealershipID, req.SourceURL, cacheKey, scrapeActivityTrigger(req.Options)) {
 			return
 		}
-	}
-	if s.serveCacheOnlyScrapeOnce(w, r.WithContext(diagnosticContext), req.DealershipID, req.SourceURL, cacheKey, scrapeActivityTrigger(req.Options)) {
-		return
 	}
 	if siteErr != nil {
         s.reportScrapeActivity(model.ScrapeResult{ResultID: req.IdempotencyKey, DealershipID: req.DealershipID, SourceURL: req.SourceURL, Status: model.RunStatusFailed, FailureReason: "Site configuration failed: " + siteErr.Error()}, scrapeActivityTrigger(req.Options))
@@ -219,7 +224,7 @@ func (s *Server) handleScrapeOnce(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A live-only pull is tracked by result ID and never claims a shared cache key.
-	if site.RequiresLiveInventory() {
+	if frankman || site.RequiresLiveInventory() {
 		cacheKey = ""
 	} else if err := s.store.DeleteIdempotency(r.Context(), cacheKey); err != nil {
         s.reportScrapeActivity(model.ScrapeResult{ResultID: req.IdempotencyKey, DealershipID: req.DealershipID, SourceURL: req.SourceURL, Status: model.RunStatusFailed, FailureReason: "Unable to prepare scrape: " + err.Error()}, scrapeActivityTrigger(req.Options))
@@ -265,27 +270,32 @@ func (s *Server) handleScrapeOnceAndResult(w http.ResponseWriter, r *http.Reques
 	diagnosticContext, diagnostics := scrape.WithDiagnostics(r.Context())
     diagnostics.Add(model.DiagnosticEvent{Stage:"request",URL:req.SourceURL,Message:"scrape-once"})
     cacheKey := scrapeOnceCacheKey(req.DealershipID, req.SourceURL)
-	existing, existingErr := s.store.FindByIdempotency(r.Context(), cacheKey)
+	_, frankman := scrape.FrankmanInventoryScope(req.SourceURL)
 	site, siteErr := s.resolveSiteConfig(diagnosticContext, req)
-	if existingErr == nil {
-		fresh := isFreshScrapeCache(existing, time.Now().UTC())
-		if siteErr == nil {
-			fresh = isFreshScrapeCacheForSite(existing, site, time.Now().UTC())
+	if !frankman {
+		existing, existingErr := s.store.FindByIdempotency(r.Context(), cacheKey)
+		if existingErr == nil {
+			fresh := isFreshScrapeCache(existing, time.Now().UTC())
+			if siteErr == nil {
+				fresh = isFreshScrapeCacheForSite(existing, site, time.Now().UTC())
+			}
+			if fresh {
+				reused := existing
+				reused.ResultID = uuid.NewString()
+				reused.Status = "cached"
+				reused.StartedAt = time.Now().UTC()
+				reused.FinishedAt = reused.StartedAt
+				reused.FailureReason = "Reused completed scrape from " + existing.FinishedAt.UTC().Format(time.RFC3339)
+				s.reportScrapeActivity(reused, scrapeActivityTrigger(req.Options))
+				diagnostics.Add(model.DiagnosticEvent{Stage:"cache",URL:req.SourceURL,Message:"Reused completed scrape from "+existing.FinishedAt.UTC().Format(time.RFC3339)})
+				existing.Diagnostics = diagnostics.Snapshot()
+				writeJSON(w, http.StatusOK, resultResponse(existing))
+				return
+			}
 		}
-		if fresh {
-            reused := existing
-            reused.ResultID = uuid.NewString(); reused.Status = "cached"
-            reused.StartedAt = time.Now().UTC(); reused.FinishedAt = reused.StartedAt
-            reused.FailureReason = "Reused completed scrape from " + existing.FinishedAt.UTC().Format(time.RFC3339)
-            s.reportScrapeActivity(reused, scrapeActivityTrigger(req.Options))
-			diagnostics.Add(model.DiagnosticEvent{Stage:"cache",URL:req.SourceURL,Message:"Reused completed scrape from "+existing.FinishedAt.UTC().Format(time.RFC3339)})
-            existing.Diagnostics=diagnostics.Snapshot()
-            writeJSON(w, http.StatusOK, resultResponse(existing))
+		if s.serveCacheOnlyScrapeOnce(w, r.WithContext(diagnosticContext), req.DealershipID, req.SourceURL, cacheKey, scrapeActivityTrigger(req.Options)) {
 			return
 		}
-	}
-	if s.serveCacheOnlyScrapeOnce(w, r.WithContext(diagnosticContext), req.DealershipID, req.SourceURL, cacheKey, scrapeActivityTrigger(req.Options)) {
-		return
 	}
 	if siteErr != nil {
         s.reportScrapeActivity(model.ScrapeResult{ResultID: req.IdempotencyKey, DealershipID: req.DealershipID, SourceURL: req.SourceURL, Status: model.RunStatusFailed, FailureReason: "Site configuration failed: " + siteErr.Error()}, scrapeActivityTrigger(req.Options))
@@ -293,7 +303,7 @@ func (s *Server) handleScrapeOnceAndResult(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	// A live-only pull is tracked by result ID and never claims a shared cache key.
-	if site.RequiresLiveInventory() {
+	if frankman || site.RequiresLiveInventory() {
 		cacheKey = ""
 	} else if err := s.store.DeleteIdempotency(r.Context(), cacheKey); err != nil {
         s.reportScrapeActivity(model.ScrapeResult{ResultID: req.IdempotencyKey, DealershipID: req.DealershipID, SourceURL: req.SourceURL, Status: model.RunStatusFailed, FailureReason: "Unable to prepare scrape: " + err.Error()}, scrapeActivityTrigger(req.Options))
@@ -334,7 +344,7 @@ func (s *Server) handleScrapeOnceAndResult(w http.ResponseWriter, r *http.Reques
 			if err != nil {
 				continue
 			}
-			if result.Status != model.RunStatusRunning {
+			if result.Status != model.RunStatusRunning && (!frankman || !result.IsRetrying) {
 				writeJSON(w, http.StatusOK, resultResponse(result))
 				return
 			}
@@ -803,7 +813,8 @@ func (s *Server) handleScrapeRun(w http.ResponseWriter, r *http.Request) {
 
 	// Hybrid mode: cache-first URLs (statically configured or auto-flagged as
 	// bot-protected on this host) are served from the synced cache.
-	forceLive := req.Options != nil && req.Options.ForceLive != nil && *req.Options.ForceLive
+	_, frankman := scrape.FrankmanInventoryScope(req.URL)
+	forceLive := frankman || (req.Options != nil && req.Options.ForceLive != nil && *req.Options.ForceLive)
 	template, _ := s.sites.LoadByName(sites.CacheKeyForSourceURL(req.URL))
 	if !forceLive && template.RequiresLiveInventory() && s.isCacheOnly(req.URL) {
 		err := fmt.Errorf("Cache-only configuration prevents a fresh inventory pull and current in-transit counts")
@@ -893,12 +904,12 @@ func (s *Server) handleScrapeRun(w http.ResponseWriter, r *http.Request) {
     runActivity.ErrorCount=len(result.Errors)
     runActivity.SuccessItems = model.ScrapedInventoryCount(result.Items)
     runActivity.Status = model.RunStatusSuccess; runActivity.FailureReason = ""
-    if len(result.Items) == 0 { runActivity.Status = model.RunStatusFailed; runActivity.FailureReason = "No inventory items returned" } else if len(result.Errors) > 0 { runActivity.Status = model.RunStatusPartial }
+    if len(result.Items) == 0 && (!frankman || len(result.Errors) > 0) { runActivity.Status = model.RunStatusFailed; runActivity.FailureReason = "No inventory items returned" } else if len(result.Errors) > 0 { runActivity.Status = model.RunStatusPartial }
     if len(result.Errors) > 0 { runActivity.FailureReason = result.Errors[0].Message }
 
 	// Hybrid mode: a failed live scrape never returns empty when a synced cache
 	// exists. Bot-blocked failures additionally flag the URL for cache-first.
-	if len(result.Items) == 0 && !site.RequiresLiveInventory() {
+	if len(result.Items) == 0 && !frankman && !site.RequiresLiveInventory() {
 		if isBotProtectionFailure(result.Errors) {
 			s.flagProtected(r.Context(), req.URL, firstErrorMessage(result.Errors))
 		}
@@ -919,7 +930,7 @@ func (s *Server) handleScrapeRun(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-	} else if len(result.Items) > 0 && !site.RequiresLiveInventory() && !s.isCacheOnly(req.URL) {
+	} else if len(result.Items) > 0 && !frankman && !site.RequiresLiveInventory() && !s.isCacheOnly(req.URL) {
 		s.unflagProtected(r.Context(), req.URL)
 	}
 
@@ -963,6 +974,7 @@ func (s *Server) applyCrawlLimits(site config.SiteConfig, opts *ScrapeOptions) c
 }
 
 func (s *Server) runScrapeAsync(resultID, dealershipID, sourceURL, idempotencyKey string, site config.SiteConfig, timeout time.Duration, opts *ScrapeOptions, diagnosticContexts ...context.Context) {
+	_, frankman := scrape.FrankmanInventoryScope(sourceURL)
 	maxAttempts := s.cfg.ScrapeMaxAttempts
 	if maxAttempts <= 0 {
 		maxAttempts = 3
@@ -1061,7 +1073,7 @@ func (s *Server) runScrapeAsync(resultID, dealershipID, sourceURL, idempotencyKe
 			IsRetrying:     false,
 			ProgressStage:  "completed",
 		}
-		if len(result.Items) == 0 {
+		if len(result.Items) == 0 && (!frankman || len(result.Errors) > 0) {
 			record.Status = model.RunStatusFailed
 			record.FailedItems = 1
 			record.FailureReason = firstErrorMessage(result.Errors)
@@ -1080,9 +1092,28 @@ func (s *Server) runScrapeAsync(resultID, dealershipID, sourceURL, idempotencyKe
 		} else if record.Status == model.RunStatusFailed {
 			record.ProgressStage = "failed"
 		}
+		if frankman && record.Status == model.RunStatusSuccess && len(record.Items) > 0 {
+			deadline := result.FrankmanValidUntil
+			if previewDeadline := record.FinishedAt.Add(30 * time.Minute); previewDeadline.Before(deadline) {
+				deadline = previewDeadline
+			}
+			receipt, err := inventoryapi.SignFrankmanInventory(s.cfg.ServiceKey, dealershipID, sourceURL, record.Items, deadline)
+			if err != nil {
+				record.Status, record.ProgressStage = model.RunStatusFailed, "failed"
+				record.Items, record.TotalItems, record.SuccessItems = nil, 0, 0
+				record.FailedItems, record.ErrorCount = 1, 1
+				record.FailureReason, record.LastError = err.Error(), err.Error()
+			} else {
+				record.Diagnostics.FrankmanReceipt = receipt
+				record.Diagnostics.FrankmanValidUntil = &deadline
+			}
+		}
 		finalRecord = record
 
 		retryable := isRetryableScrapeFailure(result)
+		if frankman {
+			retryable = record.Status == model.RunStatusFailed && isTransientErrorMessage(record.LastError)
+		}
 		if !retryable || attempt == maxAttempts {
 			break
 		}
@@ -1103,7 +1134,7 @@ func (s *Server) runScrapeAsync(resultID, dealershipID, sourceURL, idempotencyKe
 	// Scrape-once endpoints are live-only: never replace a failed live result
 	// with previously cached products.
 	bgCtx := context.Background()
-	if len(finalRecord.Items) > 0 && !site.RequiresLiveInventory() && !s.isCacheOnly(sourceURL) {
+	if len(finalRecord.Items) > 0 && !frankman && !site.RequiresLiveInventory() && !s.isCacheOnly(sourceURL) {
 		s.unflagProtected(bgCtx, sourceURL)
 	}
 
@@ -1193,10 +1224,29 @@ func (s *Server) handleGetResult(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, model.ErrorResponse("STORE_ERROR", err.Error()))
 		return
 	}
+	if _, frankman := scrape.FrankmanInventoryScope(result.SourceURL); frankman && (result.Status == model.RunStatusRunning || result.IsRetrying) {
+		// TapToSign's blocking preview checks nested status before consuming a
+		// result. Give Frankman progress the same shape as a completed response.
+		result.Status = model.RunStatusRunning
+		payload := resultResponse(result)
+		payload["result"] = map[string]any{"status": result.Status, "progressStage": result.ProgressStage, "lastError": result.LastError}
+		writeJSON(w, http.StatusOK, payload)
+		return
+	}
 	writeJSON(w, http.StatusOK, resultResponse(result))
 }
 
 func resultResponse(result model.ScrapeResult) map[string]any {
+	if _, frankman := scrape.FrankmanInventoryScope(result.SourceURL); frankman && len(result.Items) > 0 {
+		diagnostics := result.Diagnostics
+		if result.Status != model.RunStatusSuccess || diagnostics == nil || diagnostics.FrankmanReceipt == "" ||
+			diagnostics.FrankmanValidUntil == nil || !time.Now().Before(*diagnostics.FrankmanValidUntil) {
+			result.Status, result.ProgressStage = model.RunStatusFailed, "failed"
+			result.Items, result.TotalItems, result.SuccessItems = nil, 0, 0
+			result.FailureReason = "Frankman preview has expired or could not be verified. Re-Pull inventory."
+			result.FailedItems, result.ErrorCount = 1, 1
+		}
+	}
 	scrapedCount := result.TotalItems
 	computedScrapedCount := model.ScrapedInventoryCount(result.Items)
 	if computedScrapedCount > 0 {
@@ -1305,7 +1355,7 @@ func (s *Server) handleDiscover(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) resolveSiteConfig(ctx context.Context, req ScrapeOnceRequest) (config.SiteConfig, error) {
-	if req.SiteConfig != nil {
+	if _, frankman := scrape.FrankmanInventoryScope(req.SourceURL); req.SiteConfig != nil && !frankman {
 		return *req.SiteConfig, nil
 	}
 	resolver := sites.Resolver{

@@ -2,6 +2,7 @@ package scrape
 
 import (
 	"context"
+	"time"
 
 	"github.com/drewlesueur/tts-inventory-getter/internal/config"
 	"github.com/drewlesueur/tts-inventory-getter/internal/model"
@@ -40,6 +41,7 @@ type Extractor interface {
 }
 
 type RunResult struct {
+	FrankmanValidUntil time.Time
     Diagnostics *model.Diagnostics
 	Items  []model.InventoryItem
 	Errors []model.StructuredError

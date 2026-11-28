@@ -119,6 +119,7 @@ type upsertRequest struct {
     ActivityID string `json:"activityId,omitempty"`
     ActivityTrigger string `json:"activityTrigger,omitempty"`
     ActivitySourceURL string `json:"activitySourceUrl,omitempty"`
+	FrankmanReceipt string `json:"frankmanReceipt,omitempty"`
 }
 
 type syncAccountInventorySourcesRequest struct {
@@ -156,7 +157,11 @@ func (c *Client) UpsertInventory(ctx context.Context, accountID, dealershipID st
     return c.UpsertInventoryWithActivity(ctx, accountID, dealershipID, items, "service", "")
 }
 
-func (c *Client) UpsertInventoryWithActivity(ctx context.Context, accountID, dealershipID string, items []model.InventoryItem, trigger, sourceURL string) (outcome error) {
+func (c *Client) UpsertInventoryWithActivity(ctx context.Context, accountID, dealershipID string, items []model.InventoryItem, trigger, sourceURL string) error {
+	return c.UpsertInventoryWithReceipt(ctx, accountID, dealershipID, items, trigger, sourceURL, "")
+}
+
+func (c *Client) UpsertInventoryWithReceipt(ctx context.Context, accountID, dealershipID string, items []model.InventoryItem, trigger, sourceURL, frankmanReceipt string) (outcome error) {
     event := Activity{ID: uuid.NewString(), Phase: "import", Trigger: trigger, SourceURL: sourceURL, StartedAt: time.Now().UTC().Format(time.RFC3339Nano), Status: "success", ItemCount: len(items)}
     defer func() {
         if outcome != nil { if event.Status != "unknown" { event.Status = "failed" }; event.Message = outcome.Error(); event.ItemCount = 0 }
@@ -167,7 +172,7 @@ func (c *Client) UpsertInventoryWithActivity(ctx context.Context, accountID, dea
         event.Status = "skipped"; event.Message = "No usable inventory rows to import"
 		return nil
 	}
-	body, err := json.Marshal(upsertRequest{AccountID: accountID, DealershipID: dealershipID, Items: items, ActivityID: event.ID, ActivityTrigger: trigger, ActivitySourceURL: sourceURL})
+	body, err := json.Marshal(upsertRequest{AccountID: accountID, DealershipID: dealershipID, Items: items, ActivityID: event.ID, ActivityTrigger: trigger, ActivitySourceURL: sourceURL, FrankmanReceipt: frankmanReceipt})
 	if err != nil {
 		return err
 	}
