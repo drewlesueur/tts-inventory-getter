@@ -27,6 +27,7 @@ type PageEntry struct {
 	URL                           string `json:"url"`
 	FTPSync                       *bool  `json:"ftp_sync"`
 	ScrapeSync                    *bool  `json:"scrape_sync"`
+	PullScheduledFrankman         bool   `json:"pullScheduledFrankman"`
 	ScrapeFrequencyMinutes        int    `json:"scrapeFrequencyMinutes"`
 	SpreadsheetURL                string `json:"spreadsheetUrl"`
 	SpreadsheetSync               *bool  `json:"spreadsheet_sync"`
@@ -115,11 +116,12 @@ func (c *Client) ListPages(ctx context.Context) ([]PageEntry, error) {
 type upsertRequest struct {
 	AccountID    string                `json:"accountID"`
 	DealershipID string                `json:"dealershipId"`
-	Items        []model.InventoryItem `json:"items"`
+	Items        []model.InventoryItem `json:"items,omitempty"`
     ActivityID string `json:"activityId,omitempty"`
     ActivityTrigger string `json:"activityTrigger,omitempty"`
     ActivitySourceURL string `json:"activitySourceUrl,omitempty"`
 	FrankmanReceipt string `json:"frankmanReceipt,omitempty"`
+	PullScheduledFrankman bool `json:"pullScheduledFrankman,omitempty"`
 }
 
 type syncAccountInventorySourcesRequest struct {
@@ -161,18 +163,33 @@ func (c *Client) UpsertInventoryWithActivity(ctx context.Context, accountID, dea
 	return c.UpsertInventoryWithReceipt(ctx, accountID, dealershipID, items, trigger, sourceURL, "")
 }
 
-func (c *Client) UpsertInventoryWithReceipt(ctx context.Context, accountID, dealershipID string, items []model.InventoryItem, trigger, sourceURL, frankmanReceipt string) (outcome error) {
-    event := Activity{ID: uuid.NewString(), Phase: "import", Trigger: trigger, SourceURL: sourceURL, StartedAt: time.Now().UTC().Format(time.RFC3339Nano), Status: "success", ItemCount: len(items)}
+func (c *Client) PullScheduledFrankman(ctx context.Context, page PageEntry) error {
+	return c.upsertInventory(ctx, upsertRequest{
+		AccountID: page.AccountID, DealershipID: page.DealershipID,
+		ActivityTrigger: "scheduled", ActivitySourceURL: page.URL, PullScheduledFrankman: true,
+	})
+}
+
+func (c *Client) UpsertInventoryWithReceipt(ctx context.Context, accountID, dealershipID string, items []model.InventoryItem, trigger, sourceURL, frankmanReceipt string) error {
+	return c.upsertInventory(ctx, upsertRequest{
+		AccountID: accountID, DealershipID: dealershipID, Items: items,
+		ActivityTrigger: trigger, ActivitySourceURL: sourceURL, FrankmanReceipt: frankmanReceipt,
+	})
+}
+
+func (c *Client) upsertInventory(ctx context.Context, payload upsertRequest) (outcome error) {
+    event := Activity{ID: uuid.NewString(), Phase: "import", Trigger: payload.ActivityTrigger, SourceURL: payload.ActivitySourceURL, StartedAt: time.Now().UTC().Format(time.RFC3339Nano), Status: "success", ItemCount: len(payload.Items)}
     defer func() {
         if outcome != nil { if event.Status != "unknown" { event.Status = "failed" }; event.Message = outcome.Error(); event.ItemCount = 0 }
-        if err := c.ReportActivity(dealershipID, accountID, event); err != nil { log.Printf("Inventory import activity report failed: %v", err) }
+        if err := c.ReportActivity(payload.DealershipID, payload.AccountID, event); err != nil { log.Printf("Inventory import activity report failed: %v", err) }
     }()
 
-	if len(items) == 0 {
+	if len(payload.Items) == 0 && !payload.PullScheduledFrankman {
         event.Status = "skipped"; event.Message = "No usable inventory rows to import"
 		return nil
 	}
-	body, err := json.Marshal(upsertRequest{AccountID: accountID, DealershipID: dealershipID, Items: items, ActivityID: event.ID, ActivityTrigger: trigger, ActivitySourceURL: sourceURL, FrankmanReceipt: frankmanReceipt})
+	payload.ActivityID = event.ID
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}

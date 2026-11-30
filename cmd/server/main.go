@@ -234,6 +234,16 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 			continue
 		}
 
+		if _, frankman := scrape.FrankmanInventoryScope(p.URL); frankman && p.PullScheduledFrankman && cfg.ServiceKey == "replace-with-strong-key" {
+			ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+			err := invClient.PullScheduledFrankman(ctx, p)
+			cancel()
+			if err != nil {
+				logger.Error("scheduled Frankman inventory pull failed", zap.String("job", jobName), zap.Error(err))
+			}
+			continue
+		}
+
         func() {
         event := inventoryapi.Activity{ID: uuid.NewString(), Phase: "scrape", Trigger: "scheduled", Status: "failed", SourceURL: p.URL, StartedAt: time.Now().UTC().Format(time.RFC3339Nano), Message: "Scrape did not complete"}
         diagnosticContext, diagnostics := scrape.WithDiagnostics(context.Background())

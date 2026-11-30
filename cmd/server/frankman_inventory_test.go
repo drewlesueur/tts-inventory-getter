@@ -31,6 +31,77 @@ const frankmanCertifiedSource = frankmanSource + "?condition=certified"
 
 var frankmanTestMetrics = sync.OnceValue(metrics.New)
 
+func TestScheduledFrankmanDelegatesWithDefaultKey(t *testing.T) {
+	const key = "replace-with-strong-key"
+	const unrelated = "https://example.test/inventory"
+	pages := []inventoryapi.PageEntry{
+		{AccountID: "daily", DealershipID: "daily", URL: frankmanSource, PullScheduledFrankman: true, ScrapeFrequencyMinutes: 1440},
+		{AccountID: "weekly", DealershipID: "weekly", URL: frankmanCertifiedSource, PullScheduledFrankman: true, ScrapeFrequencyMinutes: 10080},
+		{AccountID: "other", DealershipID: "other", URL: unrelated, PullScheduledFrankman: true, ScrapeFrequencyMinutes: 1440},
+	}
+	type importRequest struct {
+		AccountID         string `json:"accountID"`
+		DealershipID      string `json:"dealershipId"`
+		Source            string `json:"activitySourceUrl"`
+		Trigger           string `json:"activityTrigger"`
+		Pull              bool   `json:"pullScheduledFrankman"`
+		Items             []model.InventoryItem `json:"items"`
+		Receipt           string `json:"frankmanReceipt"`
+	}
+	imports := make(chan importRequest, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Service-Key") != key {
+			t.Error("missing service key")
+		}
+		switch r.URL.Path {
+		case "/api/inventory/sources":
+			json.NewEncoder(w).Encode(map[string]interface{}{"status": 200, "data": pages})
+			return
+		case "/upsertAccountInventory":
+			var request importRequest
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				t.Error(err)
+			}
+			imports <- request
+		case "/api/inventory/activity":
+		default:
+			t.Errorf("unexpected route: %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		io.WriteString(w, `{"status":200}`)
+	}))
+	defer server.Close()
+	client := &inventoryapi.Client{BaseURL: server.URL, ServiceKey: key, HTTPClient: server.Client()}
+	cfg := config.Config{ServiceKey: key, CacheOnlyURLs: []string{unrelated}}
+	st := store.NewMemoryResultStore()
+	if err := st.UpsertCachedInventory(context.Background(), store.CachedInventory{
+		SourceURL: unrelated, Items: []model.InventoryItem{{StockID: "CACHED"}}, UpdatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	logger, loader := zap.NewNop(), config.NewLoader(t.TempDir())
+	runDailyUpsert(logger, cfg, scrape.Service{}, loader, nil, st, client)
+	runWeeklyUpsert(logger, cfg, scrape.Service{}, loader, nil, st, client)
+	if len(imports) != len(pages) {
+		t.Fatalf("got %d imports, want %d", len(imports), len(pages))
+	}
+	for _, i := range []int{0, 2, 1} {
+		page, request := pages[i], <-imports
+		if request.AccountID != page.AccountID || request.DealershipID != page.DealershipID ||
+			request.Source != page.URL || request.Trigger != "scheduled" || request.Receipt != "" {
+			t.Fatalf("unexpected import for %s: %+v", page.AccountID, request)
+		}
+		if i == 2 {
+			if request.Pull || len(request.Items) != 1 || request.Items[0].StockID != "CACHED" {
+				t.Fatal("ordinary scheduled import changed")
+			}
+		} else if !request.Pull || len(request.Items) != 0 {
+			t.Fatal("scheduled Frankman import must let TapToSign read the rows")
+		}
+	}
+}
+
 func TestFrankmanPreviewAndScheduledImport(t *testing.T) {
 	snapshot := []byte(`{
 		"count":2,"vehicles":[
