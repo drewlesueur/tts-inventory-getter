@@ -945,7 +945,7 @@ func (s *Server) handleScrapeRun(w http.ResponseWriter, r *http.Request) {
 		s.unflagProtected(r.Context(), req.URL)
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"status":    "ok",
                 "diagnostics": diagnostics.Snapshot(),
                 "resultId": runActivity.ResultID,
@@ -953,7 +953,12 @@ func (s *Server) handleScrapeRun(w http.ResponseWriter, r *http.Request) {
 		"itemCount": len(result.Items),
 		"items":     result.Items,
 		"errors":    result.Errors,
-	})
+	}
+	if frankman {
+		payload["verifiedCount"] = len(result.Items)
+		payload["frankmanValidUntil"] = result.FrankmanValidUntil
+	}
+	writeJSON(w, http.StatusOK, payload)
 }
 
 func (s *Server) applyCrawlLimits(site config.SiteConfig, opts *ScrapeOptions) config.SiteConfig {

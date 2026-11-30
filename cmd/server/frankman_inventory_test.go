@@ -335,6 +335,8 @@ func TestFrankmanPreviewAndScheduledImport(t *testing.T) {
 		var result struct {
 			Source string `json:"source"`
 			Items []model.InventoryItem `json:"items"`
+			VerifiedCount *int `json:"verifiedCount"`
+			FrankmanValidUntil *time.Time `json:"frankmanValidUntil"`
 		}
 		if res.Code != http.StatusOK || json.Unmarshal(res.Body.Bytes(), &result) != nil {
 			t.Fatalf("direct scrape %s failed: %d %s", source, res.Code, res.Body.String())
@@ -342,6 +344,10 @@ func TestFrankmanPreviewAndScheduledImport(t *testing.T) {
 		checkItems(source, result.Items)
 		if source == unrelatedSource && result.Source != "cache" {
 			t.Fatalf("unrelated direct scrape skipped cache: %s", res.Body.String())
+		}
+		if source != unrelatedSource && (result.VerifiedCount == nil || *result.VerifiedCount != len(result.Items) ||
+			result.FrankmanValidUntil == nil || !time.Now().Before(*result.FrankmanValidUntil)) {
+			t.Fatalf("direct Frankman scrape lacked valid proof: %s", res.Body.String())
 		}
 		t.Logf("direct scrape %s: %d", source, len(result.Items))
 	}
