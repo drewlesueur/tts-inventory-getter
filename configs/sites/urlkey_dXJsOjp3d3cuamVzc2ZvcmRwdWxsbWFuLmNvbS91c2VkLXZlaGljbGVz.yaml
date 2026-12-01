@@ -1,0 +1,34 @@
+name: url::www.jessfordpullman.com/used-vehicles
+baseUrl: https://www.jessfordpullman.com/used-vehicles/?_dFR%5Btype%5D%5B0%5D=Used&_dFR%5Btype%5D%5B1%5D=Certified%20Used&_dFR%5Btype%5D%5B2%5D=New
+listPage:
+    waitSelectors: []
+    cardSelector: .inventory-item, article, li
+    titleSelector: h2, h3
+    urlSelector: a
+    stockSelector: '[data-stock], [data-stock-no], [itemprop=''sku''], [class*=''stock''], [id*=''stock'']'
+    priceSelector: .price, [class*='price']
+    mileageSelector: .mileage, [class*='mileage']
+    imageSelector: img
+    totalSelector: ""
+    pagination:
+        type: ""
+        nextSelector: ""
+        loadMoreSelector: ""
+        maxPages: 0
+        infiniteScroll: false
+        scrollMaxAttempts: 0
+        clickMaxAttempts: 0
+detailPage:
+    imageSelectors:
+        - .gallery img
+        - img[data-src]
+        - img[src*='vehicle']
+    vinSelector: ""
+    stockSelector: ""
+regex:
+    stock:
+        - (?i)stock\s*#?[:\-]?\s*([a-z0-9\-]+)
+    vin:
+        - \b([A-HJ-NPR-Z0-9]{17})\b
+discovery:
+    discoveredAt: "2026-11-13T05:20:23Z"
