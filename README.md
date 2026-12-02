@@ -27,6 +27,17 @@ Saved site YAML templates do not expire. Discovery runs only when no template ex
 
 NHTSA VIN lookups and PDF reports use the same authenticated service: see [NHTSA API, operation, retention, and verification](NHTSA.md).
 
+### Incredible Auto Sales image proxy
+
+The standalone `cmd/image-proxy` serves HTTPS on
+`images.incredibleautosalesbountiful.com`. To generate a proxy URL for a photo
+from the `ImageList` column of `Incredible_Auto_Sales.csv`, replace the
+`https://content.homenetiol.com/` prefix with
+`https://images.incredibleautosalesbountiful.com/homenet-images/`. Keep the
+escaped path and query string. The existing `/carsforsale-images/<cdn>/`
+route serves CarsForSale photos. TapToSign downloads and parses the FTP feed.
+Its importer must build these proxy URLs for the photo fields it publishes.
+
 ### `POST /v1/scrape/once`
 Successful results are cached by dealership and normalized source URL for 24 hours. Requests during that window return the completed cached result without starting another live scrape. The client-provided `idempotencyKey` does not change the cache identity.
 

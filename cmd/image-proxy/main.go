@@ -21,8 +21,10 @@ import (
 )
 
 const (
-	imageHost  = "images.incredibleautosalesbountiful.com"
-	pathPrefix = "/carsforsale-images/"
+	imageHost         = "images.incredibleautosalesbountiful.com"
+	pathPrefix        = "/carsforsale-images/"
+	homeNetPathPrefix = "/homenet-images/"
+	homeNetImageHost  = "content.homenetiol.com"
 )
 
 var cdnName = regexp.MustCompile(`^cdn[0-9]{1,60}$`)
@@ -98,8 +100,10 @@ func imageHandler(transport http.RoundTripper) http.Handler {
 		if name, _, err := net.SplitHostPort(host); err == nil {
 			host = name
 		}
-		remainingPath, hasPrefix := strings.CutPrefix(r.URL.EscapedPath(), pathPrefix)
-		if !strings.EqualFold(host, imageHost) || !hasPrefix {
+		path := r.URL.EscapedPath()
+		carsForSalePath, carsForSale := strings.CutPrefix(path, pathPrefix)
+		imagePath, homeNet := strings.CutPrefix(path, homeNetPathPrefix)
+		if !strings.EqualFold(host, imageHost) || (!carsForSale && !homeNet) {
 			http.NotFound(w, r)
 			return
 		}
@@ -109,9 +113,18 @@ func imageHandler(transport http.RoundTripper) http.Handler {
 			return
 		}
 
-		segment, imagePath, _ := strings.Cut(remainingPath, "/")
-		cdn, err := url.PathUnescape(segment)
-		if err != nil || !cdnName.MatchString(cdn) || imagePath == "" {
+		upstreamHost := homeNetImageHost
+		if carsForSale {
+			segment, remaining, _ := strings.Cut(carsForSalePath, "/")
+			cdn, err := url.PathUnescape(segment)
+			if err != nil || !cdnName.MatchString(cdn) {
+				http.NotFound(w, r)
+				return
+			}
+			upstreamHost = cdn + ".carsforsale.com"
+			imagePath = remaining
+		}
+		if imagePath == "" {
 			http.NotFound(w, r)
 			return
 		}
@@ -119,7 +132,7 @@ func imageHandler(transport http.RoundTripper) http.Handler {
 		decodedPath, _ := url.PathUnescape(escapedPath) // EscapedPath returns valid escapes.
 		upstreamURL := url.URL{
 			Scheme:     "https",
-			Host:       cdn + ".carsforsale.com",
+			Host:       upstreamHost,
 			Path:       decodedPath,
 			RawPath:    escapedPath,
 			RawQuery:   r.URL.RawQuery,

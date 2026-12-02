@@ -39,6 +39,9 @@ func TestImageProxy(t *testing.T) {
 		{"overlong CDN", http.MethodGet, "https://" + imageHost + pathPrefix + "cdn" + strings.Repeat("1", 61) + "/" + image, 0, http.StatusNotFound, false},
 		{"missing path", http.MethodGet, "https://" + imageHost + pathPrefix + "cdn05/", 0, http.StatusNotFound, false},
 		{"wrong method", http.MethodPost, requestURL, 0, http.StatusMethodNotAllowed, false},
+		{"missing HomeNet path", http.MethodGet, "https://" + imageHost + homeNetPathPrefix, 0, http.StatusNotFound, false},
+		{"wrong HomeNet host", http.MethodGet, "https://example.com" + homeNetPathPrefix + image, 0, http.StatusNotFound, false},
+		{"wrong HomeNet method", http.MethodPost, "https://" + imageHost + homeNetPathPrefix + image, 0, http.StatusMethodNotAllowed, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			calls := 0
@@ -144,6 +147,34 @@ func TestImageProxyForwardsPathAndValidators(t *testing.T) {
 	})).ServeHTTP(response, request)
 	if response.Code != http.StatusNotModified || response.Body.Len() != 0 || response.Header().Get("ETag") != `"photo"` {
 		t.Fatalf("response = %d, headers %v, body %q", response.Code, response.Header(), response.Body)
+	}
+}
+
+func TestHomeNetImageProxyForwardsToFixedHost(t *testing.T) {
+	const pathAndQuery = "/other.example/0x0/photo%20one%2fside.jpg?size=large&tag=a%2Bb"
+	const jpeg = "\xff\xd8\xff\xe0jpeg bytes"
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		t.Run(method, func(t *testing.T) {
+			request := httptest.NewRequest(method, "https://"+imageHost+"/homenet-images"+pathAndQuery, nil)
+			response := httptest.NewRecorder()
+			imageHandler(roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if r.Method != method || r.URL.String() != "https://content.homenetiol.com"+pathAndQuery {
+					t.Fatalf("unexpected upstream request %s %s", r.Method, r.URL)
+				}
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"image/jpeg"}},
+					Body:       io.NopCloser(strings.NewReader(jpeg)),
+				}, nil
+			})).ServeHTTP(response, request)
+			wantBody := jpeg
+			if method == http.MethodHead {
+				wantBody = ""
+			}
+			if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "image/jpeg" || response.Body.String() != wantBody {
+				t.Fatalf("response = %d, headers %v, body %q", response.Code, response.Header(), response.Body)
+			}
+		})
 	}
 }
 
