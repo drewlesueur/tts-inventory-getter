@@ -134,9 +134,15 @@ func (a assignment) pull(ctx context.Context, report func(string)) error {
             return errors.New("A vehicle is missing its stock number. Nothing uploaded.")
         }
     }
+    if err := ctx.Err(); err != nil { return err }
     report(fmt.Sprintf("Uploading %d vehicles…", len(result.Items)))
     var receipt struct { CachedItems int }
-    if err := a.request(ctx, result.Items, &receipt); err != nil { return err }
+    if err := a.request(ctx, result.Items, &receipt); err != nil {
+        if errors.Is(err, context.Canceled) {
+            return errors.New("Upload interrupted. Check TapToSign to see if it was received.")
+        }
+        return err
+    }
     if receipt.CachedItems != len(result.Items) { return errors.New("Inventory Getter did not confirm the full upload.") }
     report(fmt.Sprintf("Saved %d vehicles to Inventory Getter at %s.", receipt.CachedItems, time.Now().Format("3:04 PM")))
     return nil

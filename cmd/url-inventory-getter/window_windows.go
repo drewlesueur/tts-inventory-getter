@@ -19,7 +19,7 @@ const (
     runID = 101 + iota
     frequencyID
     startupID
-    quitID
+    quitID // Keep this command ID stable so new downloads can quit older copies.
 )
 
 var intervals = []struct {
@@ -72,7 +72,7 @@ type desktopWindow struct {
     cancel context.CancelFunc
     progress chan string
     done chan error
-    quitting bool
+    stopping, quitting bool
 }
 
 func messageBox(owner uintptr, text string, flags uintptr) uintptr {
@@ -86,6 +86,43 @@ func main() {
     if err := runDesktop(); err != nil { messageBox(0, err.Error(), 0x10) }
 }
 
+// The existing window class identifies the dealership and issuing server.
+// Ask it to run its normal Quit handler, including cancellation and browser
+// cleanup. Wait for process exit so the installed sign-in EXE can be replaced.
+func replaceRunningGetter(p profile) (windows.Handle, error) {
+    deadline := time.Now().Add(30 * time.Second)
+    for time.Now().Before(deadline) {
+        lock, err := settingsLock(p.dir)
+        if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) { return lock, err }
+        existing, _, _ := user32.NewProc("FindWindowW").Call(uintptr(unsafe.Pointer(winText(p.id))), uintptr(unsafe.Pointer(winText(windowTitle))))
+        if existing == 0 {
+            // The other process may still be creating or destroying its window.
+            time.Sleep(100 * time.Millisecond)
+            continue
+        }
+        if enabled, _, _ := user32.NewProc("IsWindowEnabled").Call(existing); enabled == 0 {
+            return 0, errors.New("Finish the prompt in the open Inventory Getter, then start this copy again.")
+        }
+        var pid uint32
+        if _, err := windows.GetWindowThreadProcessId(windows.HWND(existing), &pid); err != nil { continue }
+        process, err := windows.OpenProcess(windows.SYNCHRONIZE, false, pid)
+        if err != nil { break }
+        defer windows.CloseHandle(process)
+        posted, _, _ := user32.NewProc("PostMessageW").Call(existing, wmCommand, quitID, 0)
+        if posted == 0 { break }
+        wait := time.Until(deadline)
+        if wait <= 0 { break }
+        result, err := windows.WaitForSingleObject(process, uint32(wait.Milliseconds()))
+        if err != nil || result != windows.WAIT_OBJECT_0 { break }
+        // Another simultaneous launch might already own the lock. Never
+        // send Quit a second time or run two schedulers for the same profile.
+        lock, err = settingsLock(p.dir)
+        if errors.Is(err, windows.ERROR_SHARING_VIOLATION) { break }
+        return lock, err
+    }
+    return 0, errors.New("Could not replace the previous Inventory Getter. Choose Quit in the open copy, then try again.")
+}
+
 func runDesktop() error {
     a, err := readAssignment()
     if err != nil { return err }
@@ -96,15 +133,9 @@ func runDesktop() error {
     profileID := p.id
     lock, err := settingsLock(p.dir)
     if errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
-        if !login {
-            existing, _, _ := user32.NewProc("FindWindowW").Call(uintptr(unsafe.Pointer(winText(profileID))), 0)
-            if existing != 0 {
-                user32.NewProc("ShowWindow").Call(existing, 9)
-                user32.NewProc("SetForegroundWindow").Call(existing)
-            }
-            messageBox(existing, "This dealership already has an open Inventory Getter. To use a new download, quit the open copy first.", 0x40)
-        }
-        return nil
+        // A delayed login launch must not replace a newer manual launch.
+        if login { return nil }
+        lock, err = replaceRunningGetter(p)
     }
     if err != nil { return err }
     defer windows.CloseHandle(lock)
@@ -182,7 +213,8 @@ func windowProc(window uintptr, msg uint32, wParam, lParam uintptr) uintptr {
             ui.changeFrequency()
         } else if event == 0 {
             switch id {
-            case runID: ui.startPull()
+            case runID:
+                if ui.cancel == nil { ui.startPull() } else { ui.stopPull() }
             case startupID:
                 checked, _, _ := user32.NewProc("SendMessageW").Call(ui.startup, 0xF0, 0, 0)
                 ui.changeLogin(checked == 1)
@@ -191,8 +223,7 @@ func windowProc(window uintptr, msg uint32, wParam, lParam uintptr) uintptr {
                     user32.NewProc("DestroyWindow").Call(window)
                 } else {
                     ui.quitting = true
-                    ui.cancel()
-                    setText(ui.status, "Stopping inventory pull…")
+                    ui.stopPull()
                 }
             }
         }
@@ -325,7 +356,7 @@ func (u *desktopWindow) startPull() {
     if u.cancel != nil || u.quitting { return }
     ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
     u.cancel = cancel
-    enable(u.runNow, false)
+    setText(u.runNow, "Stop Pull")
     setText(u.status, "Checking the saved inventory page…")
     setText(u.nextLabel, "")
     go func() {
@@ -338,6 +369,14 @@ func (u *desktopWindow) startPull() {
     }()
 }
 
+func (u *desktopWindow) stopPull() {
+    if u.cancel == nil || u.stopping { return }
+    u.stopping = true
+    enable(u.runNow, false)
+    setText(u.status, "Stopping inventory pull…")
+    u.cancel()
+}
+
 func (u *desktopWindow) tick() {
     if u.cancel == nil {
         if !u.next.IsZero() && !time.Now().Before(u.next) { u.startPull() }
@@ -347,7 +386,7 @@ func (u *desktopWindow) tick() {
     for {
         select {
         case text := <-u.progress:
-            if !u.quitting { setText(u.status, text) }
+            if !u.stopping { setText(u.status, text) }
         case err := <-u.done:
             u.cancel()
             u.cancel = nil
@@ -356,9 +395,15 @@ func (u *desktopWindow) tick() {
                 return
             }
             for len(u.progress) > 0 { setText(u.status, <-u.progress) }
-            if err != nil {
+            if u.stopping && err == nil {
+                setText(u.status, "Inventory was saved before the pull could be stopped.")
+            } else if u.stopping && errors.Is(err, context.Canceled) {
+                setText(u.status, "Pull stopped.")
+            } else if err != nil {
                 setText(u.status, fmt.Sprintf("Pull failed at %s. %s", time.Now().Format("3:04 PM"), err))
             }
+            u.stopping = false
+            setText(u.runNow, "Pull Now")
             enable(u.runNow, true)
             u.schedule()
             return
