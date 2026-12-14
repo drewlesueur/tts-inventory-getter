@@ -37,6 +37,7 @@ const (
     wmClose = 0x0010
     wmTimer = 0x0113
     wmCommand = 0x0111
+    wmDPIChanged = 0x02E0
 )
 
 var user32 = windows.NewLazySystemDLL("user32.dll")
@@ -62,6 +63,8 @@ type windowMessage struct {
 
 type desktopWindow struct {
     window, runNow, frequency, startup, status, nextLabel uintptr
+    font uintptr
+    controls []controlLayout
     profile profile
     assignment assignment
     interval int
@@ -79,6 +82,7 @@ func messageBox(owner uintptr, text string, flags uintptr) uintptr {
 
 func main() {
     runtime.LockOSThread()
+    enableNativeDPI()
     if err := runDesktop(); err != nil { messageBox(0, err.Error(), 0x10) }
 }
 
@@ -125,7 +129,12 @@ func runDesktop() error {
         0x00CA0000, 0x80000000, 0x80000000, 580, 344, 0, 0, instance, 0)
     if hwnd == 0 { return err }
     ui.window = hwnd
+    defer func() {
+        if ui.window != 0 { user32.NewProc("DestroyWindow").Call(hwnd) }
+        if ui.font != 0 { gdi32.NewProc("DeleteObject").Call(ui.font) }
+    }()
     if err := ui.createControls(); err != nil { return err }
+    ui.applyDPI(windowDPI(hwnd), 0)
     show := uintptr(5)
     if login { show = 7 }
     user32.NewProc("ShowWindow").Call(hwnd, show)
@@ -161,6 +170,11 @@ func runDesktop() error {
 
 func windowProc(window uintptr, msg uint32, wParam, lParam uintptr) uintptr {
     switch msg {
+    case wmDPIChanged:
+        if ui != nil && ui.window == window {
+            ui.applyDPI(wParam & 0xffff, lParam)
+            return 0
+        }
     case wmCommand:
         id, event := int(wParam & 0xffff), wParam >> 16
         if id == frequencyID && event == 1 { // CBN_SELCHANGE
@@ -187,6 +201,7 @@ func windowProc(window uintptr, msg uint32, wParam, lParam uintptr) uintptr {
         user32.NewProc("ShowWindow").Call(window, 6)
         return 0
     case wmDestroy:
+        ui.window = 0
         user32.NewProc("PostQuitMessage").Call(0)
         return 0
     case wmTimer:
@@ -222,8 +237,9 @@ func (u *desktopWindow) createControls() error {
 func (u *desktopWindow) control(class, caption string, style, x, y, width, height, id uintptr) uintptr {
     control, _, _ := user32.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(winText(class))), uintptr(unsafe.Pointer(winText(caption))), 0x50000000|style,
         x, y, width, height, u.window, id, 0, 0)
-    font, _, _ := windows.NewLazySystemDLL("gdi32.dll").NewProc("GetStockObject").Call(17)
-    send(control, 0x0030, font, 1)
+    if control != 0 {
+        u.controls = append(u.controls, controlLayout{control, x, y, width, height})
+    }
     return control
 }
 
