@@ -332,3 +332,9 @@ TapToSign requests a generic Windows x64 build with authenticated `GET /v1/scrap
 * Starting the server in the repository root enables on-demand builds. Provision Go and the existing module dependencies first. Each request uses the local Go build cache, a private temporary directory and a four-minute limit including queue time. One build runs at a time. Build failures appear in the Getter log.
 * Docker builds the template in the builder stage and sets `WINDOWS_GETTER_TEMPLATE` to the resulting executable. Rebuild the image to pick up client and scraper changes. Standalone deployments without source or Go may set this variable to the absolute path of a trusted generic build from the same release.
 * Uploads use a dealership-scoped key in the existing SQLite cache. No schema migration is needed. The normal preview and scheduled import paths can read the uploaded vehicles. The client does not authorize removal of missing vehicles.
+* When Scrape Sync is enabled, the authenticated TapToSign relay supplies
+  its signed download origin as `X-TTS-Sync-Origin`. After caching, Getter immediately
+  sends the items to the configured inventory API's `/upsertAccountInventory`
+  only if the origins match. Missing opt-in keeps the existing cache-only
+  behavior. An unconfirmed import returns `upserted: false` alongside the
+  saved count. The normal scheduled sync can still use the cached vehicles.

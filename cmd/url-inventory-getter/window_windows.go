@@ -110,7 +110,8 @@ func runDesktop() error {
     defer windows.CloseHandle(lock)
     instance, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetModuleHandleW").Call(0)
     cursor, _, _ := user32.NewProc("LoadCursorW").Call(0, 32512)
-    class := windowClassEx{callback: windows.NewCallback(windowProc), instance: instance, cursor: cursor, background: 6, name: windows.StringToUTF16Ptr(profileID)}
+    // Use the same system dialog background as TapToSign Pi (COLOR_BTNFACE + 1).
+    class := windowClassEx{callback: windows.NewCallback(windowProc), instance: instance, cursor: cursor, background: 16, name: windows.StringToUTF16Ptr(profileID)}
     class.size = uint32(unsafe.Sizeof(class))
     if registered, _, err := user32.NewProc("RegisterClassExW").Call(uintptr(unsafe.Pointer(&class))); registered == 0 {
         return err

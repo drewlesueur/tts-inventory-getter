@@ -116,6 +116,7 @@ func (c *Client) ListPages(ctx context.Context) ([]PageEntry, error) {
 }
 
 type upsertRequest struct {
+	ObservedAt string `json:"observedAt,omitempty"`
 	AccountID    string                `json:"accountID"`
 	DealershipID string                `json:"dealershipId"`
 	Items        []model.InventoryItem `json:"items,omitempty"`
@@ -163,6 +164,19 @@ func (c *Client) UpsertInventory(ctx context.Context, accountID, dealershipID st
 
 func (c *Client) UpsertInventoryWithActivity(ctx context.Context, accountID, dealershipID string, items []model.InventoryItem, trigger, sourceURL string) error {
 	return c.UpsertInventoryWithReceipt(ctx, accountID, dealershipID, items, trigger, sourceURL, "")
+}
+
+// Forward the original observation time even when a scheduled import
+// reuses an earlier upload. Import time is not a new observation.
+func (c *Client) UpsertObservedInventory(ctx context.Context, accountID, dealershipID string, items []model.InventoryItem, trigger, sourceURL string, observedAt time.Time) error {
+	payload := upsertRequest{
+		AccountID: accountID, DealershipID: dealershipID, Items: items,
+		ActivityTrigger: trigger, ActivitySourceURL: sourceURL,
+	}
+	if !observedAt.IsZero() {
+		payload.ObservedAt = observedAt.UTC().Format(time.RFC3339Nano)
+	}
+	return c.upsertInventory(ctx, payload)
 }
 
 func (c *Client) PullScheduledFrankman(ctx context.Context, page PageEntry) error {

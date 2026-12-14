@@ -186,6 +186,7 @@ func main() {
 }
 
 type scrapedPage struct {
+	observedAt time.Time
 	frankmanValidUntil time.Time
 	page  inventoryapi.PageEntry
 	items []model.InventoryItem
@@ -251,6 +252,7 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
         diagnostics.SetAttempt(1)
         diagnostics.Add(model.DiagnosticEvent{Stage:"scheduled",URL:p.URL,Message:"job="+jobName+"; schedule="+scheduleType})
         started := time.Now().UTC()
+        observedAt := started
         recorded:=false
         defer func(){
             if recorded {return}
@@ -297,6 +299,7 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 			event.Message = ""
 		} else if desktop, ok := store.WindowsInventory(diagnosticContext, resultStore, p.DealershipID, p.URL, maxAge); ok && !template.RequiresLiveInventory() {
             res = scrape.RunResult{Items: desktop.Items}
+            observedAt = desktop.UpdatedAt
             event.Status = "cached"
             event.Message = "Synced inventory uploaded at "+desktop.UpdatedAt.Format(time.RFC3339)
             diagnostics.Add(model.DiagnosticEvent{Stage:"cache",URL:p.URL,Count:len(desktop.Items),Message:event.Message})
@@ -309,6 +312,7 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 				return
 			}
 			res = scrape.RunResult{Items: cached.Items}
+			observedAt = cached.UpdatedAt
             diagnostics.Add(model.DiagnosticEvent{Stage:"cache",URL:p.URL,Count:len(cached.Items),Message:"Cache updated at "+cached.UpdatedAt.UTC().Format(time.RFC3339)})
             event.Status = "cached"; event.Message = "Used cached inventory from " + cached.UpdatedAt.UTC().Format(time.RFC3339)
 			logger.Info("served from cache",
@@ -345,6 +349,7 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 				}
 				if cached, cerr := resultStore.GetCachedInventory(context.Background(), p.URL); cerr == nil {
 					res = scrape.RunResult{Items: cached.Items}
+					observedAt = cached.UpdatedAt
             diagnostics.Add(model.DiagnosticEvent{Stage:"cache",URL:p.URL,Count:len(cached.Items),Message:"Cache updated at "+cached.UpdatedAt.UTC().Format(time.RFC3339)})
                     event.Status = "cached"; event.Message = "Live scrape failed; used cached inventory from " + cached.UpdatedAt.UTC().Format(time.RFC3339) + ": " + event.Message
 					logger.Info("served from cache after bot-protection failure",
@@ -384,7 +389,7 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 		}
 
 		recorded=true
-        out = append(out, scrapedPage{page: p, items: res.Items,resultID:record.ResultID,diagnostics:diagnostics,frankmanValidUntil:res.FrankmanValidUntil})
+        out = append(out, scrapedPage{page: p, observedAt: observedAt, items: res.Items,resultID:record.ResultID,diagnostics:diagnostics,frankmanValidUntil:res.FrankmanValidUntil})
         }()
 	}
 	return out
@@ -482,7 +487,7 @@ func runScheduledUpsertWithPages(logger *zap.Logger, cfg config.Config, scraper 
 				logger.Warn("Frankman import activity report failed", zap.Error(err))
 			}
 		} else {
-			importErr = invClient.UpsertInventoryWithActivity(postCtx, sp.page.AccountID, sp.page.DealershipID, items, "scheduled", sp.page.URL)
+			importErr = invClient.UpsertObservedInventory(postCtx, sp.page.AccountID, sp.page.DealershipID, items, "scheduled", sp.page.URL, sp.observedAt)
 		}
         postCancel()
         message:="Import acknowledged"; if importErr!=nil {message=importErr.Error()}

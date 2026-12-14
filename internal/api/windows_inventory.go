@@ -1,12 +1,14 @@
 package api
 
 import (
-    "net/http"
+    "context"
     "errors"
+    "net/http"
     "strings"
     "time"
 
     "github.com/google/uuid"
+    "go.uber.org/zap"
     "github.com/drewlesueur/tts-inventory-getter/internal/model"
     "github.com/drewlesueur/tts-inventory-getter/internal/store"
 )
@@ -56,7 +58,24 @@ func (s *Server) windowsInventory(w http.ResponseWriter, r *http.Request) {
         http.Error(w, "Could not save inventory", 500)
         return
     }
-    writeJSON(w, 200, map[string]int{"cachedItems":len(req.Items)})
+    // Only the authenticated relay opts in. Never use a supplied origin as
+    // the destination for the service key or send debug uploads to production.
+    receipt := map[string]any{"cachedItems":len(req.Items)}
+    if origin := r.Header.Get("X-TTS-Sync-Origin"); origin != "" && !req.SkipUpsert {
+        if s.invClient == nil || !strings.EqualFold(strings.TrimRight(s.invClient.BaseURL, "/"), origin) {
+            receipt["upserted"] = false
+            s.logger.Warn("Windows inventory cached without import: relay origin differs from inventory API", zap.String("dealershipId", req.DealershipID))
+        } else {
+            ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+            defer cancel()
+            err := s.invClient.UpsertObservedInventory(ctx, req.AccountID, req.DealershipID, req.Items, "service", req.URL, cached.UpdatedAt)
+            receipt["upserted"] = err == nil
+            if err != nil {
+                s.logger.Warn("Windows inventory cached but import was not confirmed", zap.String("dealershipId", req.DealershipID), zap.Error(err))
+            }
+        }
+    }
+    writeJSON(w, 200, receipt)
 }
 
 // Check the scoped local upload before reusing an older scrape-once result.
