@@ -14,7 +14,8 @@ import (
     "golang.org/x/sys/windows/registry"
 )
 
-const windowTitle = "TapToSign Inventory Getter"
+const appVersion = "1.0.0"
+const windowTitle = "TapToSign Inventory Getter v" + appVersion
 const (
     runID = 101 + iota
     frequencyID
@@ -68,7 +69,7 @@ type desktopWindow struct {
     profile profile
     assignment assignment
     interval int
-    next time.Time
+    next, pullStarted time.Time
     cancel context.CancelFunc
     progress chan string
     done chan error
@@ -94,7 +95,8 @@ func replaceRunningGetter(p profile) (windows.Handle, error) {
     for time.Now().Before(deadline) {
         lock, err := settingsLock(p.dir)
         if !errors.Is(err, windows.ERROR_SHARING_VIOLATION) { return lock, err }
-        existing, _, _ := user32.NewProc("FindWindowW").Call(uintptr(unsafe.Pointer(winText(p.id))), uintptr(unsafe.Pointer(winText(windowTitle))))
+        // Match the profile across versions, including copies with an unversioned title.
+        existing, _, _ := user32.NewProc("FindWindowW").Call(uintptr(unsafe.Pointer(winText(p.id))), 0)
         if existing == 0 {
             // The other process may still be creating or destroying its window.
             time.Sleep(100 * time.Millisecond)
@@ -358,7 +360,8 @@ func (u *desktopWindow) startPull() {
     u.cancel = cancel
     setText(u.runNow, "Stop Pull")
     setText(u.status, "Checking the saved inventory page…")
-    setText(u.nextLabel, "")
+    u.pullStarted = time.Now()
+    setText(u.nextLabel, "Elapsed time    0:00")
     go func() {
         u.done <- u.assignment.pull(ctx, func(text string) {
             select {
@@ -382,6 +385,8 @@ func (u *desktopWindow) tick() {
         if !u.next.IsZero() && !time.Now().Before(u.next) { u.startPull() }
         return
     }
+    elapsed := int(time.Since(u.pullStarted).Seconds())
+    setText(u.nextLabel, fmt.Sprintf("Elapsed time    %d:%02d", elapsed/60, elapsed%60))
     // A buffered result can arrive before the last UI update is displayed.
     for {
         select {

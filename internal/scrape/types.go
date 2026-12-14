@@ -22,6 +22,9 @@ type Options struct {
 type Progress struct {
 	Stage      string
 	TotalItems int
+	// Only pages requiring a detail fetch count here, including failed attempts.
+	DetailsChecked int
+	DetailsTotal   int
 }
 
 type Browser interface {

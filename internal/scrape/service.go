@@ -354,6 +354,7 @@ func (s Service) fetchDetailsInline(ctx context.Context, allItems []model.Invent
 	mu := sync.Mutex{}
 	errs := make([]model.StructuredError, 0)
 	skipped := 0
+	var pending []int
 	for idx := range allItems {
 		if allItems[idx].URL == "" {
 			continue
@@ -367,6 +368,21 @@ func (s Service) fetchDetailsInline(ctx context.Context, allItems []model.Invent
 			skipped++
 			continue
 		}
+		pending = append(pending, idx)
+	}
+	// Inventory size stays constant while detail requests finish. Publish
+	// the work count separately and serialize updates with the item writes.
+	checked := 0
+	reportDetails := func() {
+		if opts.Progress != nil {
+			opts.Progress(Progress{Stage: "details_progress", TotalItems: model.ScrapedInventoryCount(allItems),
+				DetailsChecked: checked, DetailsTotal: len(pending)})
+		}
+	}
+	if len(pending) > 0 {
+		reportDetails()
+	}
+	for _, idx := range pending {
 		sem <- struct{}{}
 		wg.Add(1)
 		go func(i int) {
@@ -379,11 +395,11 @@ func (s Service) fetchDetailsInline(ctx context.Context, allItems []model.Invent
 			defer mu.Unlock()
 			if err != nil {
 				errs = append(errs, model.StructuredError{Code: "DETAIL_FETCH_FAILED", Message: err.Error(), ItemURL: allItems[i].URL})
-				reportItemsProgress(opts, "details_progress", allItems)
-				return
+			} else {
+				allItems[i] = item
 			}
-			allItems[i] = item
-			reportItemsProgress(opts, "details_progress", allItems)
+			checked++
+			reportDetails()
 		}(idx)
 	}
 	wg.Wait()

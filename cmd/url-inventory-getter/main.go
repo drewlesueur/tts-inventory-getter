@@ -112,7 +112,18 @@ func (a assignment) pull(ctx context.Context, report func(string)) error {
     }
     result := engine.ScrapeOnceWithOptions(ctx, source.String(), job.Site, scrape.Options{
         SourceURL: job.URL, DealershipID: job.DealershipID,
-        Progress: func(p scrape.Progress) { report(fmt.Sprintf("Pulling inventory…  %d vehicles", p.TotalItems)) },
+        Progress: func(p scrape.Progress) {
+            switch p.Stage {
+            case "list_fetched", "pages_collected":
+                report(fmt.Sprintf("Reading inventory pages…  %d listings found", p.TotalItems))
+            case "items_extracted", "items_limited", "items_deduped":
+                report(fmt.Sprintf("Processing listings…  %d vehicles", p.TotalItems))
+            case "details_progress":
+                report(fmt.Sprintf("Checking vehicle details…  %d of %d pages checked", p.DetailsChecked, p.DetailsTotal))
+            case "details_completed", "details_deduped", "completed":
+                report(fmt.Sprintf("Validating inventory…  %d vehicles", p.TotalItems))
+            }
+        },
     })
     if ctx.Err() != nil { return ctx.Err() }
     count := model.ScrapedInventoryCount(result.Items)
