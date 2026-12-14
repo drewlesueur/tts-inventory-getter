@@ -1,34 +1,33 @@
 name: url::www.incredibleautosalesbountiful.com/cars-for-sale
 baseUrl: https://www.incredibleautosalesbountiful.com/cars-for-sale
 listPage:
-    waitSelectors: []
-    cardSelector: .inventory-item, article, li
-    titleSelector: h2, h3
-    urlSelector: a
-    stockSelector: '[data-stock], [data-stock-no], [itemprop=''sku''], [class*=''stock''], [id*=''stock'']'
-    priceSelector: .price, [class*='price']
-    mileageSelector: .mileage, [class*='mileage']
+    waitSelectors:
+        - li.vehicle-snapshot
+    # Navigation, filters, and the pager also use li. Only follow vehicle links.
+    cardSelector: li.vehicle-snapshot:has(a[href*='/details/'])
+    titleSelector: .vehicle-snapshot__title
+    urlSelector: a[href*='/details/']
+    stockSelector: '[data-stock], [data-stock-no], [data-vehicle-stock-no], [itemprop=''sku'']'
+    priceSelector: '.vehicle-snapshot__main-info-item:contains("Price") .vehicle-snapshot__main-info'
+    mileageSelector: '.vehicle-snapshot__main-info-item:contains("Mileage") .vehicle-snapshot__main-info'
     imageSelector: img
-    totalSelector: ""
+    totalSelector: .data-inventory-total-records
     pagination:
-        type: ""
-        nextSelector: ""
+        type: page_number
+        nextSelector: .data-button-next-page
         loadMoreSelector: ""
-        maxPages: 0
+        maxPages: 20
         infiniteScroll: false
         scrollMaxAttempts: 0
         clickMaxAttempts: 0
 detailPage:
     imageSelectors:
-        - .gallery img
-        - img[data-src]
-        - img[src*='vehicle']
-    vinSelector: ""
-    stockSelector: ""
-regex:
-    stock:
-        - (?i)stock\s*#?[:\-]?\s*([a-z0-9\-]+)
-    vin:
-        - \b([A-HJ-NPR-Z0-9]{17})\b
+        - '[class*=''gallery''] img'
+        - img[data-src*='carsforsale.com']
+        - img[src*='carsforsale.com']
+    vinSelector: '.js-vin-message, [itemprop=''vehicleIdentificationNumber''], [data-vin]'
+    stockSelector: '.vdp-info-block__info-item-text:contains("Stock #") .vdp-info-block__info-item-description'
+# A stock search field is not a vehicle. Do not mine the full page for stock IDs.
 discovery:
+    notes: CarsForSale classic listing cards and PageNumber pagination.
     discoveredAt: "2026-10-28T23:04:57Z"

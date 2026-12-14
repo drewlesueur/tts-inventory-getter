@@ -115,9 +115,18 @@ func (a assignment) pull(ctx context.Context, report func(string)) error {
         Progress: func(p scrape.Progress) { report(fmt.Sprintf("Pulling inventory…  %d vehicles", p.TotalItems)) },
     })
     if ctx.Err() != nil { return ctx.Err() }
-    if len(result.Errors) > 0 { return fmt.Errorf("Incomplete scrape (%s). Nothing uploaded.", result.Errors[0].Code) }
     count := model.ScrapedInventoryCount(result.Items)
-    if count == 0 || result.AdvertisedTotal > count {
+    if len(result.Errors) > 0 {
+        code := result.Errors[0].Code
+        if count == 0 && (code == "INVALID_ITEMS_FILTERED" || code == "FALLBACK_EMPTY" || code == "NO_ITEMS") {
+            return errors.New("No usable vehicle listings found. Nothing uploaded.")
+        }
+        return fmt.Errorf("Incomplete scrape (%s). Found %d vehicles. Nothing uploaded.", code, count)
+    }
+    if result.AdvertisedTotal > count {
+        return fmt.Errorf("Found %d of %d vehicles. Nothing uploaded.", count, result.AdvertisedTotal)
+    }
+    if count == 0 {
         return fmt.Errorf("Empty or incomplete inventory (%d vehicles). Nothing uploaded.", count)
     }
     for _, item := range result.Items {

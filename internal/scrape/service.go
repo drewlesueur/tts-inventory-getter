@@ -738,6 +738,24 @@ var inventoryAvailableTextRe = regexp.MustCompile(`(?i)\b([0-9][0-9,]{0,8})\s+(?
 
 var explicitInventoryTotalTextRe = regexp.MustCompile(`(?i)\b(?:[0-9]+\s*[-–—]\s*[0-9]+\s+of\s+|total\s+)([0-9][0-9,]{0,8})\s+(?:vehicles?|cars?|results?|listings?)(?:\b|[0-9])`)
 
+// Classic CarsForSale labels the range before the numbers ("Results 1 - 15 of 132").
+// Keep this separate from generic totals so a pager or a sidebar cannot set the cap.
+var carsForSaleRange = regexp.MustCompile(`(?i)results\s*([0-9,]+)\s*[-–—]\s*([0-9,]+)\s+of\s+([0-9,]+)`)
+
+func carsForSaleTotal(doc *goquery.Document) int {
+	if doc.Find("li.vehicle-snapshot").Length() == 0 {
+		return 0
+	}
+	if n := parsePositiveInt(strings.ReplaceAll(doc.Find("input.data-inventory-total-records").First().AttrOr("value", ""), ",", "")); n > 0 {
+		return n
+	}
+	text := strings.Join(strings.Fields(doc.Find("body").Text()), " ")
+	if m := carsForSaleRange.FindStringSubmatch(text); len(m) == 4 {
+		return parsePositiveInt(strings.ReplaceAll(m[3], ",", ""))
+	}
+	return 0
+}
+
 func detectInventoryTotals(html string, site config.SiteConfig) (detected, advertised int) {
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(html))
 	if err != nil {
@@ -752,6 +770,9 @@ func detectInventoryTotals(html string, site config.SiteConfig) (detected, adver
 		}
 	}
 
+	if n := carsForSaleTotal(doc); n > 0 {
+		return n, n
+	}
 	pageText := doc.Text()
 	detected = parseTotalText(pageText)
 	// Use general page text for the existing paging heuristic. For a partial
@@ -951,6 +972,14 @@ func extractPageNumberParamURLs(pageURL string, doc *goquery.Document) []string 
 	if err != nil {
 		return nil
 	}
+	// Changing from 15 cards on page one to 100 on page two skips 16–100.
+	// Use the actual page size only when the reported total and pager agree.
+	pageSize := "100"
+	if cards := doc.Find("li.vehicle-snapshot").Length(); cards > 0 {
+		if n := carsForSaleTotal(doc); n > 0 && (n+cards-1)/cards == total {
+			pageSize = strconv.Itoa(cards)
+		}
+	}
 	out := make([]string, 0, total-cur)
 	for p := cur + 1; p <= total; p++ {
 		next := *u
@@ -961,7 +990,7 @@ func extractPageNumberParamURLs(pageURL string, doc *goquery.Document) []string 
 		// a malformed double-? URL that resets to page 1 when rendered in a
 		// browser. Including PageSize keeps that script inert.
 		if q.Get("PageSize") == "" {
-			q.Set("PageSize", "100")
+			q.Set("PageSize", pageSize)
 		}
 		next.RawQuery = q.Encode()
 		out = append(out, next.String())
