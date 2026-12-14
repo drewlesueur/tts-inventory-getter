@@ -37,6 +37,8 @@ type DiscoverFlowRequest struct {
 }
 
 type TapToSignUpsertRequest struct {
+	FrankmanReceipt string `json:"frankmanReceipt,omitempty"`
+	SourceURL string `json:"sourceUrl,omitempty"`
     ActivityTrigger string `json:"activityTrigger,omitempty"`
 	AccountID    string                `json:"accountId"`
 	DealershipID string                `json:"dealershipId"`

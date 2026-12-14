@@ -41,6 +41,9 @@ func (r Resolver) Resolve(ctx context.Context, dealershipID, sourceURL string) (
 	if sourceURL == "" {
 		return config.SiteConfig{}, fmt.Errorf("sourceUrl is required")
 	}
+	if _, frankman := scrape.FrankmanInventoryScope(sourceURL); frankman {
+		return config.SiteConfig{Name: "frankman", BaseURL: sourceURL}, nil
+	}
 	// Carvin's listing API and WordPress metadata supply authoritative identities;
 	// DOM discovery picks up trade-in links and misses the stock numbers.
 	if config.IsCarvinATXInventoryURL(sourceURL) {

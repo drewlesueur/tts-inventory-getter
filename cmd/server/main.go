@@ -185,6 +185,7 @@ func main() {
 }
 
 type scrapedPage struct {
+	frankmanValidUntil time.Time
 	page  inventoryapi.PageEntry
 	items []model.InventoryItem
     resultID string
@@ -233,6 +234,16 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 			continue
 		}
 
+		if _, frankman := scrape.FrankmanInventoryScope(p.URL); frankman && p.PullScheduledFrankman && cfg.ServiceKey == "replace-with-strong-key" {
+			ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+			err := invClient.PullScheduledFrankman(ctx, p)
+			cancel()
+			if err != nil {
+				logger.Error("scheduled Frankman inventory pull failed", zap.String("job", jobName), zap.Error(err))
+			}
+			continue
+		}
+
         func() {
         event := inventoryapi.Activity{ID: uuid.NewString(), Phase: "scrape", Trigger: "scheduled", Status: "failed", SourceURL: p.URL, StartedAt: time.Now().UTC().Format(time.RFC3339Nano), Message: "Scrape did not complete"}
         diagnosticContext, diagnostics := scrape.WithDiagnostics(context.Background())
@@ -255,13 +266,33 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 
 		// Hybrid mode: statically cache-only URLs and URLs auto-flagged as
 		// bot-protected on this host are served from the synced cache.
+		template, _ := siteLoader.LoadByName(sites.CacheKeyForSourceURL(p.URL))
 		_, useCache := cacheOnly[store.NormalizeURLKey(p.URL)]
-		if !useCache {
+		// Frankman's public feed is a different endpoint from the listing page.
+		// A cached listing-page scrape may contain only a subset of its vehicles.
+		_, frankman := scrape.FrankmanInventoryScope(p.URL)
+		if !frankman && template.RequiresLiveInventory() && useCache {
+			event.Message = "Cache-only configuration prevents a fresh inventory pull and current in-transit counts"
+			return
+		}
+		if !frankman && !useCache && !template.RequiresLiveInventory() {
 			if flagged, ferr := resultStore.IsProtectedURL(context.Background(), p.URL); ferr == nil && flagged {
 				useCache = true
 			}
 		}
-		if useCache {
+		if frankman {
+			runCtx, cancel := context.WithTimeout(diagnosticContext, cfg.DefaultRunTimeout())
+			res = scraper.ScrapeOnceWithOptions(runCtx, p.URL, config.SiteConfig{Name: "frankman"}, scrape.Options{
+				DealershipID: p.DealershipID,
+			})
+			cancel()
+			if len(res.Errors) > 0 {
+				event.Message = "Frankman inventory feed: " + res.Errors[0].Message
+				return
+			}
+			event.Status = "success"
+			event.Message = ""
+		} else if useCache {
 			cached, cerr := resultStore.GetCachedInventory(context.Background(), p.URL)
 			if cerr != nil {
 				logger.Warn("cache-first url has no cached inventory, skipping",
@@ -300,7 +331,7 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 
             // Hybrid mode: bot-blocked -> flag for cache-first and fall back to
 			// any synced cache instead of upserting an empty result.
-			if len(res.Items) == 0 && scrape.IsBotProtectionFailure(res.Errors) {
+			if len(res.Items) == 0 && !site.RequiresLiveInventory() && scrape.IsBotProtectionFailure(res.Errors) {
 				if ferr := resultStore.FlagProtectedURL(context.Background(), store.ProtectedURL{SourceURL: p.URL, Reason: "bot-blocked in scheduled job"}); ferr == nil {
 					logger.Info("url flagged as bot-protected by scheduled job", zap.String("job", jobName), zap.String("url", p.URL))
 				}
@@ -334,7 +365,10 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 			Items:        res.Items,
 			Errors:       res.Errors,
 		}
-		if len(res.Errors) > 0 {
+		if template.RequiresLiveInventory() && event.Status == "failed" {
+			record.Status = model.RunStatusFailed
+			record.FailureReason = scrape.DiagnosticText(event.Message)
+		} else if len(res.Errors) > 0 {
 			record.Status = model.RunStatusPartial
 		}
 		if err := resultStore.UpsertResult(context.Background(), record); err != nil {
@@ -342,7 +376,7 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 		}
 
 		recorded=true
-        out = append(out, scrapedPage{page: p, items: res.Items,resultID:record.ResultID,diagnostics:diagnostics})
+        out = append(out, scrapedPage{page: p, items: res.Items,resultID:record.ResultID,diagnostics:diagnostics,frankmanValidUntil:res.FrankmanValidUntil})
         }()
 	}
 	return out
@@ -425,7 +459,23 @@ func runScheduledUpsertWithPages(logger *zap.Logger, cfg config.Config, scraper 
 		}
 		postCtx, postCancel := context.WithTimeout(context.Background(), 60*time.Second)
         importStarted:=time.Now()
-        importErr := invClient.UpsertInventoryWithActivity(postCtx, sp.page.AccountID, sp.page.DealershipID, items, "scheduled", sp.page.URL)
+		var importErr error
+		if _, frankman := scrape.FrankmanInventoryScope(sp.page.URL); frankman {
+			var receipt string
+			// The schedule scrapes all dealers before it sends imports. The
+			// provider snapshot can age out while another dealer is scraping.
+			receipt, importErr = inventoryapi.SignFrankmanInventory(cfg.ServiceKey, sp.page.DealershipID, sp.page.URL, sp.items, sp.frankmanValidUntil)
+			if importErr == nil {
+				importErr = invClient.UpsertInventoryWithReceipt(postCtx, sp.page.AccountID, sp.page.DealershipID, sp.items, "scheduled", sp.page.URL, receipt)
+			} else if err := invClient.ReportActivity(sp.page.DealershipID, sp.page.AccountID, inventoryapi.Activity{
+				ID: uuid.NewString(), Phase: "import", Trigger: "scheduled", Status: "failed",
+				SourceURL: sp.page.URL, StartedAt: importStarted.UTC().Format(time.RFC3339Nano), Message: importErr.Error(),
+			}); err != nil {
+				logger.Warn("Frankman import activity report failed", zap.Error(err))
+			}
+		} else {
+			importErr = invClient.UpsertInventoryWithActivity(postCtx, sp.page.AccountID, sp.page.DealershipID, items, "scheduled", sp.page.URL)
+		}
         postCancel()
         message:="Import acknowledged"; if importErr!=nil {message=importErr.Error()}
         sp.diagnostics.Add(model.DiagnosticEvent{Stage:"import",URL:sp.page.URL,Count:len(items),DurationMS:time.Since(importStarted).Milliseconds(),Message:message})

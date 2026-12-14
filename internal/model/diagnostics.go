@@ -1,5 +1,7 @@
 package model
 
+import "time"
+
 // DiagnosticEvent describes an observation, not an inferred root cause. A zero
 // HTTPStatus means no status was observed (it must never be read as HTTP 200).
 type DiagnosticEvent struct {
@@ -20,6 +22,8 @@ type DiagnosticEvent struct {
 }
 
 type Diagnostics struct {
+    FrankmanReceipt string `json:"frankmanReceipt,omitempty"`
+    FrankmanValidUntil *time.Time `json:"frankmanValidUntil,omitempty"`
     Version string `json:"version"`
     Events []DiagnosticEvent `json:"events"`
     DroppedEvents int `json:"droppedEvents,omitempty"`
