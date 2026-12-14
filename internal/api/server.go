@@ -73,6 +73,8 @@ func (s *Server) Router() http.Handler {
 	v1.HandleFunc("POST /v1/scrape/once-and-result", s.handleScrapeOnceAndResult)
 	v1.HandleFunc("POST /v1/scrape/run", s.handleScrapeRun)
 	v1.HandleFunc("POST /v1/scrape/sync", s.handleScrapeSync)
+    v1.HandleFunc("POST /v1/scrape/windows", s.windowsInventory)
+    v1.HandleFunc("GET /v1/scrape/windows", s.windowsDownload)
 	v1.HandleFunc("GET /v1/scrape/cache", s.handleGetCachedInventory)
 	v1.HandleFunc("GET /v1/scrape/pending-sync", s.handlePendingSync)
 	v1.HandleFunc("GET /v1/scrape/protected", s.handleListProtected)
@@ -194,6 +196,7 @@ func (s *Server) handleScrapeOnce(w http.ResponseWriter, r *http.Request) {
 	_, frankman := scrape.FrankmanInventoryScope(req.SourceURL)
 	site, siteErr := s.resolveSiteConfig(diagnosticContext, req)
 	if !frankman {
+        if siteErr == nil && !site.RequiresLiveInventory() && s.serveWindowsInventory(w, r, req) { return }
 		existing, existingErr := s.store.FindByIdempotency(r.Context(), cacheKey)
 		if existingErr == nil {
 			fresh := isFreshScrapeCache(existing, time.Now().UTC())
@@ -273,6 +276,7 @@ func (s *Server) handleScrapeOnceAndResult(w http.ResponseWriter, r *http.Reques
 	_, frankman := scrape.FrankmanInventoryScope(req.SourceURL)
 	site, siteErr := s.resolveSiteConfig(diagnosticContext, req)
 	if !frankman {
+        if siteErr == nil && !site.RequiresLiveInventory() && s.serveWindowsInventory(w, r, req) { return }
 		existing, existingErr := s.store.FindByIdempotency(r.Context(), cacheKey)
 		if existingErr == nil {
 			fresh := isFreshScrapeCache(existing, time.Now().UTC())

@@ -27,6 +27,20 @@ Saved site YAML templates do not expire. Discovery runs only when no template ex
 
 NHTSA VIN lookups and PDF reports use the same authenticated service: see [NHTSA API, operation, retention, and verification](NHTSA.md).
 
+### Hosted HTTPS (DevTracker #15122)
+
+Use `https://inventory.demoesign.com` for Getter. The existing `cmd/image-proxy` process serves both hostnames on ports 443 and 80 through `golang.org/x/crypto/acme/autocert`. It sends only the inventory hostname's `/healthz` and `/v1/` requests to `127.0.0.1:8080`. The API checks the private service key. Metrics stay local. If supplying manual certificates instead of autocert, include both hostnames.
+
+1. Point both names at this host. Keep the existing writable `data/image-proxy-certs` directory across restarts. Restart the **existing** proxy from the repository root with `./start-https-proxy.sh` or a binary built from that package. Keep ports 80 and 443 accessible. Verify the certificate and `curl --fail https://inventory.demoesign.com/healthz` with normal certificate checking. Check an existing image URL as well.
+2. Coordinate the cutover with TapToSign and worker operators. Replace any previously exposed service key with a private value shared by Getter (`SERVICE_KEY`), TapToSign (`SCRAPE_SERVICE_KEY`) and authorized workers. The public proxy rejects the example key. Set `SCRAPE_SERVICE_BASE_URL` and worker `CLOUD_URL` to `https://inventory.demoesign.com`. Set `INVENTORY_API_BASE_URL` to the HTTPS TapToSign origin for scheduled callbacks. Check any external NHTSA clients and monitoring before retiring direct HTTP access.
+3. Run Getter locally on port 8080. Source deployments default to `LISTEN_HOST=127.0.0.1`. Compose publishes only to host loopback. The proxy runs on the host separately from Compose. Restrict external port 8080 at the firewall. Confirm an authenticated preview, download, local upload and scheduled import against the intended dealership. If rollback is needed, keep the TLS proxy and private key in place and roll back the API and client releases together.
+
+No database or certificate-cache migration is required. The HTTP endpoint is not a redirect target for old clients. Update non-bundled clients before cutover so their first request is already encrypted.
+
+### Existing production host (tmux)
+
+Keep the checkout at the existing database root. Save the absolute path of the working venv's Python executable in `data/production-python` (one line) or export `PYTHON_BIN`. The server uses the existing `.env`, `data/scraper_results.db`, repo scripts and `configs/sites`. Compare the configurations to the live set before switching. Preserve the old launchers and release for rollback. Both commands build offline with the installed Go toolchain. Run each with `--build-only` before stopping its predecessor. In separate tmux windows run `./start-https-proxy.sh` and `./start-production.sh`. Logs append to `data/https-proxy.log` and `data/production.log`. The original image launcher delegates to the shared proxy. Check both HTTPS hosts and the loopback listener after cutover.
+
 ### Incredible Auto Sales image proxy
 
 The standalone `cmd/image-proxy` serves HTTPS on
@@ -308,3 +322,11 @@ Reporting is bounded to three seconds and fails open: a failed history request
 is logged without failing a successful scrape or import. There is no durable
 retry queue for reports when TapToSign is unavailable. Historical results are
 not backfilled into the new history.
+
+## TapToSign Windows download (DevTracker #15122 and #15116)
+
+TapToSign requests a generic Windows x64 build with authenticated `GET /v1/scrape/windows`. Only TapToSign adds the dealership, URL, origin and signed download timestamp. It relays client configuration and inventory uploads through authenticated `POST /v1/scrape/windows`. Use a private `SERVICE_KEY` matching TapToSign's `SCRAPE_SERVICE_KEY` and HTTPS between hosts. Deploy Getter before TapToSign.
+
+* Starting the server in the repository root enables on-demand builds. Provision Go and the existing module dependencies first. Each request uses the local Go build cache, a private temporary directory and a four-minute limit including queue time. One build runs at a time. Build failures appear in the Getter log.
+* Docker builds the template in the builder stage and sets `WINDOWS_GETTER_TEMPLATE` to the resulting executable. Rebuild the image to pick up client and scraper changes. Standalone deployments without source or Go may set this variable to the absolute path of a trusted generic build from the same release.
+* Uploads use a dealership-scoped key in the existing SQLite cache. No schema migration is needed. The normal preview and scheduled import paths can read the uploaded vehicles. The client does not authorize removal of missing vehicles.

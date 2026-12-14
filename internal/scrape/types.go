@@ -42,6 +42,7 @@ type Extractor interface {
 
 type RunResult struct {
 	FrankmanValidUntil time.Time
+	AdvertisedTotal int `json:"-"`
     Diagnostics *model.Diagnostics
 	Items  []model.InventoryItem
 	Errors []model.StructuredError

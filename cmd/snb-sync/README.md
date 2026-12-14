@@ -24,17 +24,15 @@ Keep the port local and use this separate profile only for scraping.
 In another terminal, from the repository root:
 
 ```bash
-CLOUD_URL="http://54.244.74.98:8080" \
-SERVICE_KEY="replace-with-strong-key" \
+CLOUD_URL="https://inventory.demoesign.com" \
 TIMEOUT_SEC=3600 \
 CDP_URL="http://127.0.0.1:9222" \
 ./cmd/snb-sync/sync.sh
 ```
 
-This reproduces the supplied endpoint/key; use the actual configured service key.
-An HTTP endpoint transmits that key unencrypted; HTTPS is preferred.
-These values are also the script defaults, so `./cmd/snb-sync/sync.sh` alone
-runs the same sync. Both scripts work from any working directory. From inside
+Export the configured private `SERVICE_KEY` before running the script.
+The default cloud endpoint is `https://inventory.demoesign.com`.
+Both scripts work from any working directory. From inside
 `cmd/snb-sync`, use `./start-chrome.sh` and `./sync.sh` instead.
 
 The sync script finds Go on PATH, then falls back to `/usr/local/go/bin/go`.

@@ -164,7 +164,7 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 		return RunResult{Errors: []model.StructuredError{{Code: "SCRAPE_RENDER_FAILED", Message: renderErr.Error()}}}
 	}
 	reportProgress(opts, "list_fetched", countCards(firstHTML, site.ListPage.CardSelector))
-	detectedTotal := detectInventoryTotal(firstHTML, site)
+	detectedTotal, advertisedTotal := detectInventoryTotals(firstHTML, site)
 	effectiveMaxItems := effectiveMaxItems(site.ListPage.MaxItems, detectedTotal)
 	if s.Logger != nil {
 		s.Logger.Info("scrape pagination baseline",
@@ -294,7 +294,7 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 		errs = append(errs, model.StructuredError{Code: "NO_ITEMS", Message: fmt.Sprintf("no inventory found for %s", sourceURL)})
 	}
 	reportItemsProgress(opts, "completed", allItems)
-	return RunResult{Items: allItems, Errors: errs}
+	return RunResult{Items: allItems, Errors: errs, AdvertisedTotal: advertisedTotal}
 }
 
 // filterInvalidInventoryItems prevents navigation, sorting, and filter controls
@@ -736,32 +736,43 @@ func effectiveMaxItems(configMax, detectedTotal int) int {
 var inventoryTotalTextRe = regexp.MustCompile(`(?i)(?:\d+\s*[-–—]\s*\d+\s+of\s+|total\s+)([0-9][0-9,]{0,8})\s*(?:vehicles?|cars?|results?|inventory|listings?)?`)
 var inventoryAvailableTextRe = regexp.MustCompile(`(?i)\b([0-9][0-9,]{0,8})\s+(?:vehicles?|cars?|results?|listings?)\s+available\b`)
 
-func detectInventoryTotal(html string, site config.SiteConfig) int {
+var explicitInventoryTotalTextRe = regexp.MustCompile(`(?i)\b(?:[0-9]+\s*[-–—]\s*[0-9]+\s+of\s+|total\s+)([0-9][0-9,]{0,8})\s+(?:vehicles?|cars?|results?|listings?)(?:\b|[0-9])`)
+
+func detectInventoryTotals(html string, site config.SiteConfig) (detected, advertised int) {
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(html))
 	if err != nil {
-		return 0
+		return 0, 0
 	}
-	if site.ListPage.TotalSelector != "" {
-		if n := parseTotalText(doc.Find(site.ListPage.TotalSelector).First().Text()); n > 0 {
-			return n
+	selectors := append([]string{site.ListPage.TotalSelector}, site.Discovery.TotalHints...)
+	for _, selector := range selectors {
+		if selector != "" {
+			if n := parseTotalText(doc.Find(selector).First().Text()); n > 0 {
+				return n, n
+			}
 		}
 	}
-	for _, sel := range site.Discovery.TotalHints {
-		if n := parseTotalText(doc.Find(sel).First().Text()); n > 0 {
-			return n
+
+	pageText := doc.Text()
+	detected = parseTotalText(pageText)
+	// Use general page text for the existing paging heuristic. For a partial
+	// upload decision, require explicitly labelled inventory or provider data.
+	if match := explicitInventoryTotalTextRe.FindStringSubmatch(pageText); len(match) == 2 {
+		advertised = parsePositiveInt(strings.ReplaceAll(match[1], ",", ""))
+	} else if match := inventoryAvailableTextRe.FindStringSubmatch(pageText); len(match) == 2 {
+		advertised = parsePositiveInt(strings.ReplaceAll(match[1], ",", ""))
+	}
+	for _, raw := range []string{
+		doc.Find("#ds-inventory-model").First().AttrOr("data-results-total", "0"),
+		doc.Find("input.data-inventory-total-records").First().AttrOr("value", "0"),
+	} {
+		if n := parsePositiveInt(raw); n > 0 {
+			if detected == 0 {
+				detected = n
+			}
+			return detected, n
 		}
 	}
-	if n := parseTotalText(doc.Text()); n > 0 {
-		return n
-	}
-	if n := parsePositiveInt(doc.Find("#ds-inventory-model").First().AttrOr("data-results-total", "0")); n > 0 {
-		return n
-	}
-	// DealerCenter/carsforsale-platform sites expose the total in a hidden input
-	if n := parsePositiveInt(doc.Find("input.data-inventory-total-records").First().AttrOr("value", "0")); n > 0 {
-		return n
-	}
-	return 0
+	return detected, advertised
 }
 
 func parseTotalText(text string) int {

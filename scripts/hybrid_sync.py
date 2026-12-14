@@ -29,6 +29,8 @@ import urllib.request
 
 LOCAL_URL = os.environ.get("LOCAL_URL", "http://localhost:8080").rstrip("/")
 CLOUD_URL = os.environ.get("CLOUD_URL", "").rstrip("/")
+if CLOUD_URL in ("http://54.244.74.98:8080", "http://inventory.demoesign.com", "http://inventory.demoesign.com:8080"):
+    CLOUD_URL = "https://inventory.demoesign.com"
 SERVICE_KEY = os.environ.get("SERVICE_KEY", "")
 TIMEOUT_SEC = int(os.environ.get("TIMEOUT_SEC", "1200"))
 MAX_AGE_HOURS = int(os.environ.get("MAX_AGE_HOURS", "12"))
@@ -42,9 +44,10 @@ def call(base, path, payload=None, method=None, timeout=60):
     req = urllib.request.Request(
         f"{base}{path}",
         data=json.dumps(payload).encode() if payload is not None else None,
-        headers={"Content-Type": "application/json", "X-Service-Key": SERVICE_KEY},
+        headers={"Content-Type": "application/json"},
         method=method or ("POST" if payload is not None else "GET"),
     )
+    req.add_unredirected_header("X-Service-Key", SERVICE_KEY)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return json.loads(resp.read())
 

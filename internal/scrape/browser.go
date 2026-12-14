@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -61,6 +63,15 @@ func detectChromeExecPath() string {
 		"/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
 		"/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
 	}
+	if runtime.GOOS == "windows" {
+		for _, root := range []string{os.Getenv("ProgramFiles"), os.Getenv("ProgramFiles(x86)"), os.Getenv("LOCALAPPDATA")} {
+			if root != "" {
+				candidates = append(candidates, filepath.Join(root, "Google", "Chrome", "Application", "chrome.exe"),
+					filepath.Join(root, "Microsoft", "Edge", "Application", "msedge.exe"))
+			}
+		}
+	}
+
 	for _, c := range candidates {
 		if c == "" {
 			continue

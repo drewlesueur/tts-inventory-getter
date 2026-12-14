@@ -84,7 +84,9 @@ func (c *Client) httpClient() *http.Client {
 	if c.HTTPClient != nil {
 		return c.HTTPClient
 	}
-	return &http.Client{Timeout: 30 * time.Second}
+	return &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+        return fmt.Errorf("unexpected inventory API redirect")
+    }}
 }
 
 func (c *Client) baseURL() string {

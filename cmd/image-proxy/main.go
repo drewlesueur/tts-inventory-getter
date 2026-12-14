@@ -31,7 +31,7 @@ var cdnName = regexp.MustCompile(`^cdn[0-9]{1,60}$`)
 
 func main() {
 	addr := flag.String("listen", ":443", "HTTPS listen address")
-	cert := flag.String("tls-cert", "", "PEM certificate chain for "+imageHost)
+	cert := flag.String("tls-cert", "", "PEM certificate chain for "+imageHost+" and "+inventoryHost)
 	key := flag.String("tls-key", "", "PEM private key for the certificate")
 	cacheDir := flag.String("cert-cache", "data/image-proxy-certs", "persistent directory for automatic TLS certificates")
 	challengeAddr := flag.String("acme-http-listen", ":80", "HTTP-01 challenge listen address, empty to use only TLS-ALPN-01")
@@ -42,7 +42,7 @@ func main() {
 
 	server := &http.Server{
 		Addr:              *addr,
-		Handler:           imageHandler(nil),
+		Handler:           publicHandler(imageHandler(nil)),
 		ReadHeaderTimeout: 5 * time.Second,
 		WriteTimeout:      35 * time.Second,
 		IdleTimeout:       time.Minute,
@@ -54,7 +54,7 @@ func main() {
 		manager := &autocert.Manager{
 			Cache:      autocert.DirCache(*cacheDir),
 			Prompt:     autocert.AcceptTOS,
-			HostPolicy: autocert.HostWhitelist(imageHost),
+			HostPolicy: autocert.HostWhitelist(imageHost, inventoryHost),
 		}
 		server.TLSConfig = manager.TLSConfig()
 		if *challengeAddr != "" {

@@ -73,6 +73,7 @@ func splitAndTrim(raw string) []string {
 type Config struct {
 	NHTSADiagnosticsDir        string
 	Port                       string
+	ListenHost                 string
 	ServiceKey                 string
 	HMACSecret                 string
 	EnableHMAC                 bool
@@ -123,6 +124,7 @@ func Load() (Config, error) {
 	cfg := Config{
 		NHTSADiagnosticsDir:        viper.GetString("NHTSA_DIAGNOSTICS_DIR"),
 		Port:                       viper.GetString("PORT"),
+		ListenHost:                 viper.GetString("LISTEN_HOST"),
 		ServiceKey:                 viper.GetString("SERVICE_KEY"),
 		HMACSecret:                 viper.GetString("HMAC_SECRET"),
 		EnableHMAC:                 viper.GetBool("ENABLE_HMAC"),
@@ -180,6 +182,7 @@ func (c Config) DefaultRunTimeout() time.Duration {
 
 func setDefaults() {
 	viper.SetDefault("PORT", "8080")
+	viper.SetDefault("LISTEN_HOST", "127.0.0.1")
 	viper.SetDefault("NHTSA_DIAGNOSTICS_DIR", "data/nhtsa-diagnostics")
 	viper.SetDefault("REQUEST_BODY_LIMIT_MB", 2)
 	viper.SetDefault("RATE_LIMIT_RPS", 5)

@@ -4,8 +4,8 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT_DIR"
 
-export CLOUD_URL="${CLOUD_URL:-http://54.244.74.98:8080}"
-export SERVICE_KEY="${SERVICE_KEY:-replace-with-strong-key}"
+export CLOUD_URL="${CLOUD_URL:-https://inventory.demoesign.com}"
+export SERVICE_KEY="${SERVICE_KEY:-}"
 export TIMEOUT_SEC="${TIMEOUT_SEC:-3600}"
 export CDP_URL="${CDP_URL:-http://127.0.0.1:${CDP_PORT:-9222}}"
 

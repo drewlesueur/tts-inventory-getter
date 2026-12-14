@@ -81,6 +81,10 @@ func run() (runErr error) {
 	}
 	cloud, key := strings.TrimRight(os.Getenv("CLOUD_URL"), "/"), os.Getenv("SERVICE_KEY")
 	if !*dry {
+        switch cloud {
+        case "http://54.244.74.98:8080", "http://inventory.demoesign.com", "http://inventory.demoesign.com:8080":
+            cloud = "https://inventory.demoesign.com"
+        }
 		u, err := url.Parse(cloud)
 		if err != nil || u == nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || key == "" {
 			return errors.New("CLOUD_URL (http/https) and SERVICE_KEY are required unless -dry-run is used")

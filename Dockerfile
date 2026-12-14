@@ -6,6 +6,7 @@ RUN go mod download
 COPY . .
 # Pure-Go sqlite (modernc) → CGO not needed.
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /bin/scraper ./cmd/server
+RUN CGO_ENABLED=0 GOOS=windows GOARCH=amd64 GOPROXY=off GOTOOLCHAIN=local GOWORK=off GOSUMDB=off go build -mod=readonly -buildvcs=false -trimpath -ldflags="-s -w" -o /bin/tts_inventory_getter.exe ./cmd/url-inventory-getter
 
 # ---------- Stage 2: runtime with Python + Camoufox ----------
 FROM python:3.11-slim-bookworm
@@ -29,6 +30,8 @@ RUN pip install --no-cache-dir -r /app/scripts/requirements.txt \
     && python -m camoufox fetch
 
 COPY --from=builder /bin/scraper /app/scraper
+COPY --from=builder /bin/tts_inventory_getter.exe /app/tts_inventory_getter.exe
+ENV WINDOWS_GETTER_TEMPLATE=/app/tts_inventory_getter.exe
 COPY scripts /app/scripts
 COPY configs /app/configs
 
@@ -39,5 +42,6 @@ ENV PYTHON_BIN=python3 \
     FETCH_SCRIPT_PATH=scripts/fetch_page.py \
     DETAIL_SCRIPT_PATH=scripts/fetch_details.py
 
+ENV LISTEN_HOST=0.0.0.0
 EXPOSE 8080
 CMD ["/app/scraper"]

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -127,7 +128,7 @@ func main() {
 	}
 	defer stopNHTSA()
 	router := s.Router()
-	httpServer := &http.Server{Addr: ":" + cfg.Port, Handler: router}
+	httpServer := &http.Server{Addr: net.JoinHostPort(cfg.ListenHost, cfg.Port), Handler: router}
 
 	var dailyCronRunner, weeklyCronRunner, idempotencyCronRunner *scrape.CronRunner
 	if cfg.EnableDailyUpsertCron {
@@ -280,6 +281,8 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 				useCache = true
 			}
 		}
+        maxAge := 24*time.Hour
+        if scheduleType == "weekly" { maxAge *= 7 }
 		if frankman {
 			runCtx, cancel := context.WithTimeout(diagnosticContext, cfg.DefaultRunTimeout())
 			res = scraper.ScrapeOnceWithOptions(runCtx, p.URL, config.SiteConfig{Name: "frankman"}, scrape.Options{
@@ -292,7 +295,12 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 			}
 			event.Status = "success"
 			event.Message = ""
-		} else if useCache {
+		} else if desktop, ok := store.WindowsInventory(diagnosticContext, resultStore, p.DealershipID, p.URL, maxAge); ok && !template.RequiresLiveInventory() {
+            res = scrape.RunResult{Items: desktop.Items}
+            event.Status = "cached"
+            event.Message = "Synced inventory uploaded at "+desktop.UpdatedAt.Format(time.RFC3339)
+            diagnostics.Add(model.DiagnosticEvent{Stage:"cache",URL:p.URL,Count:len(desktop.Items),Message:event.Message})
+        } else if useCache {
 			cached, cerr := resultStore.GetCachedInventory(context.Background(), p.URL)
 			if cerr != nil {
 				logger.Warn("cache-first url has no cached inventory, skipping",

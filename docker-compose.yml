@@ -3,8 +3,10 @@ services:
     build: .
     env_file:
       - .env
+    environment:
+      LISTEN_HOST: "0.0.0.0"
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     volumes:
       # Persist sqlite db, datadome cookie, and logs across restarts/redeploys.
       - ./data:/app/data

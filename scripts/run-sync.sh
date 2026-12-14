@@ -11,8 +11,8 @@
 set -euo pipefail
 
 # ── Config (edit these) ───────────────────────────────────────────────────────
-CLOUD_URL="${CLOUD_URL:-http://54.244.74.98:8080}"
-SERVICE_KEY="${SERVICE_KEY:-replace-with-strong-key}"
+CLOUD_URL="${CLOUD_URL:-https://inventory.demoesign.com}"
+SERVICE_KEY="${SERVICE_KEY:?Set SERVICE_KEY before running the sync}"
 TIMEOUT_SEC="${TIMEOUT_SEC:-300}"
 DEFAULT_URL="https://www.saiautosale.com/cars-for-sale"
 LOCAL_PORT="8080"

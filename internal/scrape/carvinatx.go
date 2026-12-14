@@ -126,6 +126,7 @@ func (s Service) scrapeCarvinATX(ctx context.Context, sourceURL string, site con
 	if len(listings) > 2000 {
 		return fail(fmt.Errorf("Carvin ATX inventory exceeds the 2000 vehicle limit"))
 	}
+	result.AdvertisedTotal = len(listings)
 	if limit := site.ListPage.MaxItems; limit > 0 && len(listings) > limit {
 		listings = listings[:limit]
 	}

@@ -24,6 +24,8 @@ import urllib.request
 
 LOCAL_URL = os.environ.get("LOCAL_URL", "http://localhost:8080").rstrip("/")
 CLOUD_URL = os.environ.get("CLOUD_URL", "").rstrip("/")
+if CLOUD_URL in ("http://54.244.74.98:8080", "http://inventory.demoesign.com", "http://inventory.demoesign.com:8080"):
+    CLOUD_URL = "https://inventory.demoesign.com"
 SERVICE_KEY = os.environ.get("SERVICE_KEY", "")
 TIMEOUT_SEC = int(os.environ.get("TIMEOUT_SEC", "300"))
 LOG_DIR = os.environ.get("LOG_DIR", ".")
@@ -42,9 +44,10 @@ def post(base, path, payload):
     req = urllib.request.Request(
         f"{base}{path}",
         data=json.dumps(payload).encode(),
-        headers={"Content-Type": "application/json", "X-Service-Key": SERVICE_KEY},
+        headers={"Content-Type": "application/json"},
         method="POST",
     )
+    req.add_unredirected_header("X-Service-Key", SERVICE_KEY)
     with urllib.request.urlopen(req, timeout=TIMEOUT_SEC + 30) as resp:
         return json.loads(resp.read())
 

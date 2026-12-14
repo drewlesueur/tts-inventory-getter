@@ -56,7 +56,13 @@ func clientIP(r *http.Request) string {
 	if err != nil {
 		return r.RemoteAddr
 	}
-	if host == "" {
+	// The local HTTPS proxy replaces any inbound forwarding headers.
+    if peer := net.ParseIP(host); peer != nil && peer.IsLoopback() {
+        if forwarded := net.ParseIP(r.Header.Get("X-Forwarded-For")); forwarded != nil {
+            return forwarded.String()
+        }
+    }
+    if host == "" {
 		return r.RemoteAddr
 	}
 	return host

@@ -326,7 +326,11 @@ func (r RegexExtractor) Extract(_ context.Context, html, pageURL string, site co
 	var items []model.InventoryItem
 	var errs []model.StructuredError
 	for _, pat := range site.Regex.Stock {
-		re := regexp.MustCompile(pat)
+		re, err := regexp.Compile(pat)
+		if err != nil {
+			errs = append(errs, model.StructuredError{Code: "INVALID_STOCK_REGEX", Message: err.Error()})
+			continue
+		}
 		matches := re.FindAllStringSubmatch(html, -1)
 		for _, m := range matches {
 			if len(m) < 2 {

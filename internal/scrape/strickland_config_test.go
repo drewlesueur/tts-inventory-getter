@@ -36,7 +36,7 @@ func TestStricklandConfigExtractsOnlyVehicleCards(t *testing.T) {
 	if it.Title != "2024 Tesla Model Y Long Range" || it.Price != "$28,995" || it.URL != "https://www.stricklandauto.com/inventory/2024-tesla-model-y-tes6" {
 		t.Fatalf("unexpected extracted vehicle: %+v", it)
 	}
-	if got := detectInventoryTotal(html, site); got != 45 {
+	if got, _ := detectInventoryTotals(html, site); got != 45 {
 		t.Fatalf("inventory total = %d, want 45", got)
 	}
 	next := extractNextPageURLs(site.BaseURL, html, site)
