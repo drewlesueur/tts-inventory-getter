@@ -65,7 +65,7 @@ func buildWindowsGetter(parent context.Context, path string) error {
         return ctx.Err()
     }
     cmd := exec.CommandContext(ctx, "go", "build", "-mod=readonly", "-buildvcs=false", "-trimpath",
-        "-ldflags=-s -w", "-o", path, "./cmd/url-inventory-getter")
+        "-ldflags=-s -w -H=windowsgui", "-o", path, "./cmd/url-inventory-getter")
     cmd.Env = append(os.Environ(), "GOOS=windows", "GOARCH=amd64", "CGO_ENABLED=0", "GOTOOLCHAIN=local",
         "GOWORK=off", "GOPROXY=off", "GOSUMDB=off", "GOFLAGS=")
     if output, err := cmd.CombinedOutput(); err != nil {

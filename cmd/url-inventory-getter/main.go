@@ -1,10 +1,12 @@
+//go:build windows
+
 // Single-source Windows client. TapToSign appends the signed assignment at download.
 package main
 
 import (
-    "bufio"
     "bytes"
     "context"
+    "encoding/base64"
     "encoding/binary"
     "encoding/json"
     "errors"
@@ -27,6 +29,7 @@ const marker = "TTS-URL-GETTER-1"
 type assignment struct {
     Origin string
     Token string
+    source, dealer string
 }
 
 func readAssignment() (assignment, error) {
@@ -47,6 +50,15 @@ func readAssignment() (assignment, error) {
         !regexp.MustCompile(`^https://(([a-z0-9-]+\.)*taptosign\.com|(i|t|k|kr)[0-9]+\.tts\.devtracker\.ai)$`).MatchString(a.Origin) || a.Token == "" {
         return a, invalid
     }
+    // The overlay already contains the exact URL inside the signed grant.
+    // Only the issuing server can authenticate it. Never take a URL from the UI.
+    payload, _, ok := strings.Cut(a.Token, ".")
+    raw, err := base64.RawURLEncoding.DecodeString(payload)
+    var grant struct { Source, Dealer, Origin string }
+    if !ok || err != nil || json.Unmarshal(raw, &grant) != nil || grant.Origin != a.Origin || grant.Dealer == "" || grant.Source == "" {
+        return a, invalid
+    }
+    a.source, a.dealer = grant.Source, grant.Dealer
     return a, nil
 }
 
@@ -68,20 +80,21 @@ func (a assignment) request(ctx context.Context, items []model.InventoryItem, re
     return json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(result)
 }
 
-func run(ctx context.Context) error {
-    a, err := readAssignment()
-    if err != nil { return err }
+func (a assignment) pull(ctx context.Context, report func(string)) error {
     var job struct {
         URL string
         DealershipID string
         Site config.SiteConfig
     }
     if err := a.request(ctx, nil, &job); err != nil { return err }
+    if job.URL != a.source || job.DealershipID != a.dealer {
+        return errors.New("Inventory assignment changed. Download a new copy from Scrape Settings.")
+    }
     source, err := url.Parse(job.URL)
     if err != nil || source.Hostname() == "" || source.User != nil || (source.Scheme != "https" && source.Scheme != "http") {
         return errors.New("Invalid inventory URL. Check Scrape Settings.")
     }
-    fmt.Println("Reading", source.Hostname()+source.EscapedPath())
+    report("Reading " + source.Hostname() + "…")
     // CarsForSale defaults to including sold cars. Keep the configured source
     // for storage while enforcing SNB's available-only listing filter.
     if strings.TrimPrefix(strings.ToLower(source.Hostname()), "www.") == "snbmotors.com" && strings.TrimRight(source.Path, "/") == "/cars-for-sale" {
@@ -99,7 +112,7 @@ func run(ctx context.Context) error {
     }
     result := engine.ScrapeOnceWithOptions(ctx, source.String(), job.Site, scrape.Options{
         SourceURL: job.URL, DealershipID: job.DealershipID,
-        Progress: func(p scrape.Progress) { fmt.Printf("%s  (%d)\n", p.Stage, p.TotalItems) },
+        Progress: func(p scrape.Progress) { report(fmt.Sprintf("Pulling inventory…  %d vehicles", p.TotalItems)) },
     })
     if ctx.Err() != nil { return ctx.Err() }
     if len(result.Errors) > 0 { return fmt.Errorf("Incomplete scrape (%s). Nothing uploaded.", result.Errors[0].Code) }
@@ -112,21 +125,10 @@ func run(ctx context.Context) error {
             return errors.New("A vehicle is missing its stock number. Nothing uploaded.")
         }
     }
-    fmt.Printf("Uploading %d vehicles...\n", len(result.Items))
+    report(fmt.Sprintf("Uploading %d vehicles…", len(result.Items)))
     var receipt struct { CachedItems int }
     if err := a.request(ctx, result.Items, &receipt); err != nil { return err }
     if receipt.CachedItems != len(result.Items) { return errors.New("Inventory Getter did not confirm the full upload.") }
-    fmt.Printf("Inventory Getter saved %d vehicles.\n", receipt.CachedItems)
+    report(fmt.Sprintf("Saved %d vehicles to Inventory Getter at %s.", receipt.CachedItems, time.Now().Format("3:04 PM")))
     return nil
-}
-
-func main() {
-    fmt.Println("TapToSign Inventory Getter")
-    ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
-    err := run(ctx)
-    cancel()
-    if err != nil { fmt.Println("Error:", err) }
-    fmt.Println("Press Enter to close.")
-    bufio.NewReader(os.Stdin).ReadString('\n')
-    if err != nil { os.Exit(1) }
 }

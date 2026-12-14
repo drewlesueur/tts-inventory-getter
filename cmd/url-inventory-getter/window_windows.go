@@ -1,0 +1,352 @@
+package main
+
+import (
+    "context"
+    "errors"
+    "fmt"
+    "os"
+    "runtime"
+    "strings"
+    "time"
+    "unsafe"
+
+    "golang.org/x/sys/windows"
+    "golang.org/x/sys/windows/registry"
+)
+
+const windowTitle = "TapToSign Inventory Getter"
+const (
+    runID = 101 + iota
+    frequencyID
+    startupID
+    quitID
+)
+
+var intervals = []struct {
+    label string
+    minutes uint32
+}{
+    {"Manual only", 0}, {"Every 15 minutes", 15}, {"Every 30 minutes", 30},
+    {"Every hour", 60}, {"Every 3 hours", 180}, {"Every 6 hours", 360},
+    {"Every 12 hours", 720}, {"Every 24 hours", 1440},
+}
+
+// The Win32 window and instance lock follow the desktop Getter prototype.
+const (
+    wmDestroy = 0x0002
+    wmClose = 0x0010
+    wmTimer = 0x0113
+    wmCommand = 0x0111
+)
+
+var user32 = windows.NewLazySystemDLL("user32.dll")
+var ui *desktopWindow
+
+type windowClassEx struct {
+    size, style uint32
+    callback uintptr
+    classExtra, windowExtra int32
+    instance, icon, cursor, background uintptr
+    menu, name *uint16
+    smallIcon uintptr
+}
+
+type windowMessage struct {
+    window uintptr
+    message uint32
+    wParam, lParam uintptr
+    time uint32
+    x, y int32
+    private uint32
+}
+
+type desktopWindow struct {
+    window, runNow, frequency, startup, status, nextLabel uintptr
+    profile profile
+    assignment assignment
+    interval int
+    next time.Time
+    cancel context.CancelFunc
+    progress chan string
+    done chan error
+    quitting bool
+}
+
+func messageBox(owner uintptr, text string, flags uintptr) uintptr {
+    choice, _, _ := user32.NewProc("MessageBoxW").Call(owner, uintptr(unsafe.Pointer(winText(text))), uintptr(unsafe.Pointer(winText(windowTitle))), flags)
+    return choice
+}
+
+func main() {
+    runtime.LockOSThread()
+    if err := runDesktop(); err != nil { messageBox(0, err.Error(), 0x10) }
+}
+
+func runDesktop() error {
+    a, err := readAssignment()
+    if err != nil { return err }
+    p, err := openProfile(a)
+    if err != nil { return err }
+    defer p.preferences.Close()
+    login := len(os.Args) == 2 && os.Args[1] == "-login"
+    profileID := p.id
+    lock, err := settingsLock(p.dir)
+    if errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
+        if !login {
+            existing, _, _ := user32.NewProc("FindWindowW").Call(uintptr(unsafe.Pointer(winText(profileID))), 0)
+            if existing != 0 {
+                user32.NewProc("ShowWindow").Call(existing, 9)
+                user32.NewProc("SetForegroundWindow").Call(existing)
+            }
+            messageBox(existing, "This dealership already has an open Inventory Getter. To use a new download, quit the open copy first.", 0x40)
+        }
+        return nil
+    }
+    if err != nil { return err }
+    defer windows.CloseHandle(lock)
+    instance, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetModuleHandleW").Call(0)
+    cursor, _, _ := user32.NewProc("LoadCursorW").Call(0, 32512)
+    class := windowClassEx{callback: windows.NewCallback(windowProc), instance: instance, cursor: cursor, background: 6, name: windows.StringToUTF16Ptr(profileID)}
+    class.size = uint32(unsafe.Sizeof(class))
+    if registered, _, err := user32.NewProc("RegisterClassExW").Call(uintptr(unsafe.Pointer(&class))); registered == 0 {
+        return err
+    }
+    ui = &desktopWindow{profile:p, assignment:a, progress:make(chan string, 16), done:make(chan error, 1)}
+    minutes, _, err := p.preferences.GetIntegerValue("IntervalMinutes")
+    if errors.Is(err, registry.ErrNotExist) {
+        minutes = 360
+    } else if err != nil {
+        return err
+    }
+    for i, option := range intervals {
+        if uint64(option.minutes) == minutes { ui.interval = i }
+    }
+    hwnd, _, err := user32.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(winText(profileID))), uintptr(unsafe.Pointer(winText(windowTitle))),
+        0x00CA0000, 0x80000000, 0x80000000, 580, 344, 0, 0, instance, 0)
+    if hwnd == 0 { return err }
+    ui.window = hwnd
+    if err := ui.createControls(); err != nil { return err }
+    show := uintptr(5)
+    if login { show = 7 }
+    user32.NewProc("ShowWindow").Call(hwnd, show)
+    ui.initializeLogin(login)
+    if timer, _, err := user32.NewProc("SetTimer").Call(hwnd, 1, 500, 0); timer == 0 { return err }
+    if ui.interval != 0 {
+        ui.startPull()
+    } else {
+        ui.schedule()
+    }
+    defer func() {
+        if ui.cancel != nil {
+            ui.cancel()
+        }
+    }()
+    var message windowMessage
+    for {
+        result, _, err := user32.NewProc("GetMessageW").Call(uintptr(unsafe.Pointer(&message)), 0, 0, 0)
+        if int32(result) == -1 {
+            return err
+        }
+        if result == 0 {
+            return nil
+        }
+        handled, _, _ := user32.NewProc("IsDialogMessageW").Call(hwnd, uintptr(unsafe.Pointer(&message)))
+        if handled != 0 {
+            continue
+        }
+        user32.NewProc("TranslateMessage").Call(uintptr(unsafe.Pointer(&message)))
+        user32.NewProc("DispatchMessageW").Call(uintptr(unsafe.Pointer(&message)))
+    }
+}
+
+func windowProc(window uintptr, msg uint32, wParam, lParam uintptr) uintptr {
+    switch msg {
+    case wmCommand:
+        id, event := int(wParam & 0xffff), wParam >> 16
+        if id == frequencyID && event == 1 { // CBN_SELCHANGE
+            ui.changeFrequency()
+        } else if event == 0 {
+            switch id {
+            case runID: ui.startPull()
+            case startupID:
+                checked, _, _ := user32.NewProc("SendMessageW").Call(ui.startup, 0xF0, 0, 0)
+                ui.changeLogin(checked == 1)
+            case quitID:
+                if ui.cancel == nil {
+                    user32.NewProc("DestroyWindow").Call(window)
+                } else {
+                    ui.quitting = true
+                    ui.cancel()
+                    setText(ui.status, "Stopping inventory pull…")
+                }
+            }
+        }
+        return 0
+    case wmClose:
+        // Keep the schedule visible on the taskbar. Quit explicitly stops it.
+        user32.NewProc("ShowWindow").Call(window, 6)
+        return 0
+    case wmDestroy:
+        user32.NewProc("PostQuitMessage").Call(0)
+        return 0
+    case wmTimer:
+        ui.tick()
+        return 0
+    }
+    result, _, _ := user32.NewProc("DefWindowProcW").Call(window, uintptr(msg), wParam, lParam)
+    return result
+}
+
+func (u *desktopWindow) createControls() error {
+    u.control("STATIC", "Inventory page from Scrape Settings", 0, 20, 16, 510, 20, 0)
+    source := u.control("EDIT", u.assignment.source, 0x810880, 20, 39, 520, 25, 0)
+    u.control("STATIC", "Pull frequency", 0, 20, 86, 110, 23, 0)
+    // CBS_DROPDOWNLIST without CBS_SORT keeps indices aligned with intervals.
+    u.frequency = u.control("COMBOBOX", "", 0x00210003, 135, 82, 205, 245, frequencyID)
+    for _, option := range intervals {
+        user32.NewProc("SendMessageW").Call(u.frequency, 0x143, 0, uintptr(unsafe.Pointer(winText(option.label))))
+    }
+    send(u.frequency, 0x14E, uintptr(u.interval), 0)
+    u.runNow = u.control("BUTTON", "Pull Now", 0x10000, 380, 78, 160, 32, runID)
+    u.startup = u.control("BUTTON", "Start minimized when I sign in to Windows", 0x10003, 20, 121, 520, 25, startupID)
+    u.status = u.control("STATIC", "Ready to pull inventory.", 0x80, 20, 164, 520, 48, 0)
+    u.nextLabel = u.control("STATIC", "", 0, 20, 214, 520, 24, 0)
+    u.control("STATIC", "Close minimizes this window. Quit stops scheduled pulls.", 0, 20, 258, 414, 24, 0)
+    quit := u.control("BUTTON", "Quit", 0x10000, 450, 249, 90, 32, quitID)
+    if source == 0 || u.frequency == 0 || u.runNow == 0 || u.startup == 0 || u.status == 0 || u.nextLabel == 0 || quit == 0 {
+        return errors.New("Windows could not create the inventory controls.")
+    }
+    return nil
+}
+
+func (u *desktopWindow) control(class, caption string, style, x, y, width, height, id uintptr) uintptr {
+    control, _, _ := user32.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(winText(class))), uintptr(unsafe.Pointer(winText(caption))), 0x50000000|style,
+        x, y, width, height, u.window, id, 0, 0)
+    font, _, _ := windows.NewLazySystemDLL("gdi32.dll").NewProc("GetStockObject").Call(17)
+    send(control, 0x0030, font, 1)
+    return control
+}
+
+func send(hwnd, message, wParam, lParam uintptr) {
+    user32.NewProc("SendMessageW").Call(hwnd, message, wParam, lParam)
+}
+
+func enable(hwnd uintptr, enabled bool) {
+    value := uintptr(0)
+    if enabled {
+        value = 1
+    }
+    user32.NewProc("EnableWindow").Call(hwnd, value)
+}
+
+func winText(value string) *uint16 {
+    return windows.StringToUTF16Ptr(strings.ReplaceAll(value, "\x00", ""))
+}
+
+func setText(hwnd uintptr, value string) {
+    user32.NewProc("SetWindowTextW").Call(hwnd, uintptr(unsafe.Pointer(winText(value))))
+}
+
+func (u *desktopWindow) initializeLogin(login bool) {
+    on, err := u.profile.startsAtLogin()
+    if err != nil {
+        messageBox(u.window, "Could not read Windows sign-in settings. "+err.Error(), 0x30)
+        return
+    }
+    if on {
+        send(u.startup, 0xF1, 1, 0)
+        // Refresh the installed copy after the user launches a replacement download.
+        if !login { u.changeLogin(true) }
+        return
+    }
+    _, _, err = u.profile.preferences.GetIntegerValue("StartupConfigured")
+    if !login && errors.Is(err, registry.ErrNotExist) {
+        answer := messageBox(u.window, "Start Inventory Getter when you sign in to Windows?\n\nThis saves a private copy under your Windows profile and starts it minimized. You can turn this off in Inventory Getter.", 0x24)
+        if answer == 6 { u.changeLogin(true) }
+        if answer == 7 { u.changeLogin(false) }
+    }
+}
+
+func (u *desktopWindow) changeLogin(on bool) {
+    if err := u.profile.setLogin(on); err != nil {
+        messageBox(u.window, "Could not update sign-in startup. "+err.Error(), 0x30)
+        on, _ = u.profile.startsAtLogin()
+    } else if err := u.profile.preferences.SetDWordValue("StartupConfigured", 1); err != nil {
+        messageBox(u.window, "Windows updated startup but could not save your preference. "+err.Error(), 0x30)
+    }
+    checked := uintptr(0)
+    if on { checked = 1 }
+    send(u.startup, 0xF1, checked, 0)
+}
+
+func (u *desktopWindow) changeFrequency() {
+    index, _, _ := user32.NewProc("SendMessageW").Call(u.frequency, 0x147, 0, 0)
+    if index >= uintptr(len(intervals)) { return }
+    if err := u.profile.preferences.SetDWordValue("IntervalMinutes", intervals[index].minutes); err != nil {
+        send(u.frequency, 0x14E, uintptr(u.interval), 0)
+        messageBox(u.window, "Could not save pull frequency. "+err.Error(), 0x30)
+        return
+    }
+    u.interval = int(index)
+    if u.cancel == nil { u.schedule() }
+}
+
+func (u *desktopWindow) schedule() {
+    u.next = time.Time{}
+    minutes := intervals[u.interval].minutes
+    if minutes == 0 {
+        setText(u.nextLabel, "Automatic pulls are off. Choose Pull Now to update inventory.")
+        return
+    }
+    u.next = time.Now().Add(time.Duration(minutes)*time.Minute)
+    setText(u.nextLabel, "Next pull    "+u.next.Format("Mon, Jan 2 at 3:04 PM"))
+}
+
+// Only the UI thread changes schedule state. A manual pull resets the same
+// timer as an automatic one, and the next interval starts after completion.
+func (u *desktopWindow) startPull() {
+    if u.cancel != nil || u.quitting { return }
+    ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+    u.cancel = cancel
+    enable(u.runNow, false)
+    setText(u.status, "Checking the saved inventory page…")
+    setText(u.nextLabel, "")
+    go func() {
+        u.done <- u.assignment.pull(ctx, func(text string) {
+            select {
+            case u.progress <- text:
+            case <-ctx.Done():
+            }
+        })
+    }()
+}
+
+func (u *desktopWindow) tick() {
+    if u.cancel == nil {
+        if !u.next.IsZero() && !time.Now().Before(u.next) { u.startPull() }
+        return
+    }
+    // A buffered result can arrive before the last UI update is displayed.
+    for {
+        select {
+        case text := <-u.progress:
+            if !u.quitting { setText(u.status, text) }
+        case err := <-u.done:
+            u.cancel()
+            u.cancel = nil
+            if u.quitting {
+                user32.NewProc("DestroyWindow").Call(u.window)
+                return
+            }
+            for len(u.progress) > 0 { setText(u.status, <-u.progress) }
+            if err != nil {
+                setText(u.status, fmt.Sprintf("Pull failed at %s. %s", time.Now().Format("3:04 PM"), err))
+            }
+            enable(u.runNow, true)
+            u.schedule()
+            return
+        default:
+            return
+        }
+    }
+}

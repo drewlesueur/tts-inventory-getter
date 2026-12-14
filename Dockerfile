@@ -6,7 +6,7 @@ RUN go mod download
 COPY . .
 # Pure-Go sqlite (modernc) → CGO not needed.
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o /bin/scraper ./cmd/server
-RUN CGO_ENABLED=0 GOOS=windows GOARCH=amd64 GOPROXY=off GOTOOLCHAIN=local GOWORK=off GOSUMDB=off go build -mod=readonly -buildvcs=false -trimpath -ldflags="-s -w" -o /bin/tts_inventory_getter.exe ./cmd/url-inventory-getter
+RUN CGO_ENABLED=0 GOOS=windows GOARCH=amd64 GOPROXY=off GOTOOLCHAIN=local GOWORK=off GOSUMDB=off go build -mod=readonly -buildvcs=false -trimpath -ldflags="-s -w -H=windowsgui" -o /bin/tts_inventory_getter.exe ./cmd/url-inventory-getter
 
 # ---------- Stage 2: runtime with Python + Camoufox ----------
 FROM python:3.11-slim-bookworm
