@@ -53,7 +53,7 @@ func readAssignment() (assignment, error) {
 func (a assignment) request(ctx context.Context, items []model.InventoryItem, result any) error {
     data, err := json.Marshal(items)
     if err != nil { return err }
-    req, err := http.NewRequestWithContext(ctx, "POST", a.Origin+"/api/inventory/windows", bytes.NewReader(data))
+    req, err := http.NewRequestWithContext(ctx, "POST", a.Origin+"/windowsInventoryRelay", bytes.NewReader(data))
     if err != nil { return err }
     req.Header.Set("Content-Type", "application/json")
     req.Header.Set("Authorization", "Bearer "+a.Token)
