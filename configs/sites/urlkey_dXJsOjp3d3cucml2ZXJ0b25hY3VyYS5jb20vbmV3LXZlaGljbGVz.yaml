@@ -1,12 +1,34 @@
-# Riverton's DealerInspire VRP uses the public Cars Commerce search API.
-# Keep the page's New default even when the URL omits _dFR[type][0].
 name: url::www.rivertonacura.com/new-vehicles
 baseUrl: https://www.rivertonacura.com/new-vehicles/
 listPage:
+    waitSelectors: []
+    cardSelector: .inventory-item, article, li
+    titleSelector: h2, h3
+    urlSelector: a
+    stockSelector: '[data-stock], [data-stock-no], [itemprop=''sku''], [class*=''stock''], [id*=''stock'']'
+    priceSelector: .price, [class*='price']
+    mileageSelector: .mileage, [class*='mileage']
+    imageSelector: img
+    totalSelector: ""
     pagination:
-        maxPages: 20
-carsCommerce:
-    ccid: "6081820"
-    # Public browser search key, not a scraper-service credential.
-    searchKey: "OQa8l7SzMctJyr5bhSG9jYvlGnZUQfgl"
-    vehicleType: New
+        type: ""
+        nextSelector: ""
+        loadMoreSelector: ""
+        maxPages: 0
+        infiniteScroll: false
+        scrollMaxAttempts: 0
+        clickMaxAttempts: 0
+detailPage:
+    imageSelectors:
+        - .gallery img
+        - img[data-src]
+        - img[src*='vehicle']
+    vinSelector: ""
+    stockSelector: ""
+regex:
+    stock:
+        - (?i)stock\s*#?[:\-]?\s*([a-z0-9\-]+)
+    vin:
+        - \b([A-HJ-NPR-Z0-9]{17})\b
+discovery:
+    discoveredAt: "2026-10-20T04:03:49Z"

@@ -1,0 +1,34 @@
+name: url::www.jenkinsmazda.com/used-inventory/index.htm
+baseUrl: https://www.jenkinsmazda.com/used-inventory/index.htm?gad_source=1&loc_interest_ms=9012347&loc_interest_ms=9012347&target=&target=&network=x&network=x&loc_physical_ms=1011171&loc_physical_ms=1011171&gad_campaignid=23751052469&gclid=Cj0KCQiAiJXYBhD_ARIsAAx2AHm6SA775mmp085pPwzD1XT6K1bHvA5adErIFkK8B5Zmpn5jDqSt480aAmkUEALw_wcB&dealer_vendor=overtakedigital&dealer_vendor=overtakedigital&matchtype=&matchtype=&gbraid=0AAAAApzco38hjUQg_Iajj0FPeEHKx0ZM7&campaign=Performance%20Max%20Used&campaign=Performance%20Max%20Used&placement=&placement=&keyword=&keyword=
+listPage:
+    waitSelectors: []
+    cardSelector: .inventory-item, article, li
+    titleSelector: h2, h3
+    urlSelector: a
+    stockSelector: '[data-stock], [data-stock-no], [itemprop=''sku''], [class*=''stock''], [id*=''stock'']'
+    priceSelector: .price, [class*='price']
+    mileageSelector: .mileage, [class*='mileage']
+    imageSelector: img
+    totalSelector: ""
+    pagination:
+        type: ""
+        nextSelector: ""
+        loadMoreSelector: ""
+        maxPages: 0
+        infiniteScroll: false
+        scrollMaxAttempts: 0
+        clickMaxAttempts: 0
+detailPage:
+    imageSelectors:
+        - .gallery img
+        - img[data-src]
+        - img[src*='vehicle']
+    vinSelector: ""
+    stockSelector: ""
+regex:
+    stock:
+        - (?i)stock\s*#?[:\-]?\s*([a-z0-9\-]+)
+    vin:
+        - \b([A-HJ-NPR-Z0-9]{17})\b
+discovery:
+    discoveredAt: "2026-11-25T02:13:58Z"
