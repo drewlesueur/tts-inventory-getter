@@ -192,7 +192,7 @@ func (s *Server) handleScrapeOnce(w http.ResponseWriter, r *http.Request) {
 	}
 	diagnosticContext, diagnostics := scrape.WithDiagnostics(r.Context())
     diagnostics.Add(model.DiagnosticEvent{Stage:"request",URL:req.SourceURL,Message:"scrape-once"})
-    cacheKey := scrapeOnceCacheKey(req.DealershipID, req.SourceURL)
+    cacheKey := scrapeOnceRequestKey(r, req.DealershipID, req.SourceURL)
 	_, frankman := scrape.FrankmanInventoryScope(req.SourceURL)
 	site, siteErr := s.resolveSiteConfig(diagnosticContext, req)
 	if !frankman {
@@ -272,7 +272,7 @@ func (s *Server) handleScrapeOnceAndResult(w http.ResponseWriter, r *http.Reques
 	}
 	diagnosticContext, diagnostics := scrape.WithDiagnostics(r.Context())
     diagnostics.Add(model.DiagnosticEvent{Stage:"request",URL:req.SourceURL,Message:"scrape-once"})
-    cacheKey := scrapeOnceCacheKey(req.DealershipID, req.SourceURL)
+    cacheKey := scrapeOnceRequestKey(r, req.DealershipID, req.SourceURL)
 	_, frankman := scrape.FrankmanInventoryScope(req.SourceURL)
 	site, siteErr := s.resolveSiteConfig(diagnosticContext, req)
 	if !frankman {
@@ -666,7 +666,13 @@ func (s *Server) serveCacheOnlyScrapeOnce(w http.ResponseWriter, r *http.Request
 	if !s.shouldServeFromCache(r.Context(), sourceURL) {
 		return false
 	}
-    cached, err := s.cachedInventoryFor(diagnosticContext, sourceURL)
+    var cached store.CachedInventory
+    var err error
+    if r.Header.Get("X-TTS-Exact-Inventory-Page") == "1" {
+        cached, err = s.store.GetCachedInventory(diagnosticContext, sourceURL)
+    } else {
+        cached, err = s.cachedInventoryFor(diagnosticContext, sourceURL)
+    }
     diagnostics.Add(model.DiagnosticEvent{Stage:"cache_lookup",URL:sourceURL,Message:fmt.Sprintf("error=%v",err)})
 	if errors.Is(err, store.ErrNotFound) {
         s.reportScrapeActivity(model.ScrapeResult{DealershipID: dealershipID, SourceURL: sourceURL, Status: model.RunStatusFailed, FailureReason: "Cache-only source has no cached inventory"}, trigger)
@@ -1449,6 +1455,15 @@ func scopedIdempotencyKey(rawKey, dealershipID, sourceURL string) string {
 }
 
 const scrapeOnceCacheTTL = 24 * time.Hour
+
+// A previous host-wide fallback can already be stored under the requested
+// URL. Keep two-page previews separate from those legacy results.
+func scrapeOnceRequestKey(r *http.Request, dealer, source string) string {
+	if r.Header.Get("X-TTS-Exact-Inventory-Page") == "1" {
+		return "scrape-once-exact|" + dealer + "|" + store.NormalizeURLKey(source)
+	}
+	return scrapeOnceCacheKey(dealer, source)
+}
 
 func scrapeOnceCacheKey(dealershipID, sourceURL string) string {
 	return fmt.Sprintf("scrape-once-cache|%s|%s", strings.ToLower(strings.TrimSpace(dealershipID)), normalizeSourceURL(canonicalSourceURL(dealershipID, sourceURL)))

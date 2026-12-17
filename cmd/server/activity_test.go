@@ -161,3 +161,36 @@ func TestScheduledInventoryReportsStockAssignment(t *testing.T) {
 		t.Fatalf("stock assignment result: event=%+v, import=%v, provider calls=%d", scrapeEvent, imported, providerCalls)
 	}
 }
+
+func TestScheduledTwoPageDesktopCache(t *testing.T) {
+    const dealer = "two-pages"
+    urls := []string{"https://fixture.invalid/inventory?type=new","https://fixture.invalid/inventory?type=used"}
+    st := store.NewMemoryResultStore()
+    var pages []inventoryapi.PageEntry
+    for i, source := range urls {
+        pages = append(pages,inventoryapi.PageEntry{AccountID:"a", DealershipID:dealer, URL:source, ScrapeFrequencyMinutes:1440})
+        row := model.InventoryItem{StockID:fmt.Sprintf("STK-%d",i), VIN:fmt.Sprintf("1HGCM82633A00000%d",i)}
+        if err := st.UpsertCachedInventory(context.Background(),store.CachedInventory{
+            SourceURL:store.WindowsInventoryKey(dealer,source), DealershipID:dealer, UpdatedAt:time.Now(), Items:[]model.InventoryItem{row},
+        }); err != nil { t.Fatal(err) }
+    }
+    var imports []string
+    receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request) {
+        switch r.URL.Path {
+        case "/api/inventory/activity":
+        case "/upsertAccountInventory":
+            var body struct { ActivitySourceURL string; Items []model.InventoryItem }
+            if err := json.NewDecoder(r.Body).Decode(&body); err != nil || len(body.Items)!=1 { t.Error("missing items");return }
+            imports = append(imports,body.ActivitySourceURL+" "+body.Items[0].StockID)
+            io.WriteString(w,`{"status":200,"data":{"created":1,"updated":0}}`)
+        default: t.Errorf("unexpected path %s",r.URL.Path)
+        }
+    }))
+    defer receiver.Close()
+    for _, frequency := range []string{"weekly","daily"} {
+        runScheduledUpsertWithPages(zap.NewNop(),config.Config{},scrape.Service{},config.NewLoader(t.TempDir()),nil,st,
+            &inventoryapi.Client{BaseURL:receiver.URL},"fixture",frequency,pages)
+        if frequency == "weekly" && len(imports)!=0 { t.Fatal("wrong schedule") }
+    }
+    if len(imports)!=2 || imports[0]!=urls[0]+" STK-0" || imports[1]!=urls[1]+" STK-1" { t.Fatalf("wrong imports: %v",imports) }
+}

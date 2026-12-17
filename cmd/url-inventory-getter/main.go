@@ -1,6 +1,6 @@
-//go:build windows
+//go:build windows || getter_test
 
-// Single-source Windows client. TapToSign appends the signed assignment at download.
+// Windows client. TapToSign appends the signed assignments at download.
 package main
 
 import (
@@ -29,6 +29,10 @@ const marker = "TTS-URL-GETTER-1"
 type assignment struct {
     Origin string
     Token string
+    // The download service checks this JSON field tag in the compiled
+    // template before advertising support for a second assignment.
+    SecondaryToken string `json:"secondaryToken,omitempty"`
+    secondarySource string
     source, dealer string
 }
 
@@ -36,6 +40,11 @@ func readAssignment() (assignment, error) {
     var a assignment
     path, err := os.Executable()
     if err != nil { return a, err }
+    return readAssignmentFile(path)
+}
+
+func readAssignmentFile(path string) (assignment, error) {
+    var a assignment
     f, err := os.Open(path)
     if err != nil { return a, err }
     defer f.Close()
@@ -50,16 +59,26 @@ func readAssignment() (assignment, error) {
         !regexp.MustCompile(`^https://(([a-z0-9-]+\.)*taptosign\.com|(i|t|k|kr)[0-9]+\.tts\.devtracker\.ai)$`).MatchString(a.Origin) || a.Token == "" {
         return a, invalid
     }
-    // The overlay already contains the exact URL inside the signed grant.
-    // Only the issuing server can authenticate it. Never take a URL from the UI.
-    payload, _, ok := strings.Cut(a.Token, ".")
+    // Each page has an independent signed grant. The relay authenticates
+    // the grant and checks the saved page before both configuration and upload.
+    a.source, a.dealer = assignmentScope(a.Token, a.Origin)
+    if a.source == "" { return a, invalid }
+    if a.SecondaryToken != "" {
+        source, dealer := assignmentScope(a.SecondaryToken, a.Origin)
+        if source == "" || source == a.source || dealer != a.dealer { return a, invalid }
+        a.secondarySource = source
+    }
+    return a, nil
+}
+
+func assignmentScope(token, origin string) (string, string) {
+    payload, _, ok := strings.Cut(token, ".")
     raw, err := base64.RawURLEncoding.DecodeString(payload)
     var grant struct { Source, Dealer, Origin string }
-    if !ok || err != nil || json.Unmarshal(raw, &grant) != nil || grant.Origin != a.Origin || grant.Dealer == "" || grant.Source == "" {
-        return a, invalid
+    if !ok || err != nil || json.Unmarshal(raw, &grant) != nil || grant.Origin != origin || grant.Dealer == "" {
+        return "", ""
     }
-    a.source, a.dealer = grant.Source, grant.Dealer
-    return a, nil
+    return grant.Source, grant.Dealer
 }
 
 func (a assignment) request(ctx context.Context, items []model.InventoryItem, result any) error {
@@ -81,6 +100,47 @@ func (a assignment) request(ctx context.Context, items []model.InventoryItem, re
 }
 
 func (a assignment) pull(ctx context.Context, report func(string)) error {
+    return a.pullWithFetcher(ctx, report, scrape.NewHTTPFetcherWithTimeout(30*time.Second))
+}
+
+func (a assignment) pullWithFetcher(ctx context.Context, report func(string), fetcher scrape.Fetcher) error {
+    pages := []assignment{a}
+    if a.SecondaryToken != "" {
+        pages = append(pages, assignment{Origin:a.Origin, Token:a.SecondaryToken, source:a.secondarySource, dealer:a.dealer})
+    }
+    var results []string
+    failed := false
+    for i, page := range pages {
+        prefix := fmt.Sprintf("Page %d of %d: ", i+1, len(pages))
+        status := func(text string) string { return prefix+text+"\r\n"+page.source }
+        if ctx.Err() != nil {
+            return errors.New(strings.Join(append(results, status("Not started. "+ctx.Err().Error())), "\r\n"))
+        }
+        report(status("Checking settings…"))
+        pageCtx, cancel := context.WithTimeout(ctx, time.Hour)
+        var latest string
+        err := page.pullPage(pageCtx, fetcher, func(text string) {
+            latest = status(text)
+            report(latest)
+        })
+        cancel()
+        if err != nil {
+            if errors.Is(err, context.Canceled) {
+                return errors.New(strings.Join(append(results, status("Pull stopped.")), "\r\n"))
+            }
+            failed = true
+            latest = status("Failed. "+err.Error())
+            report(latest)
+        }
+        results = append(results, latest)
+    }
+    summary := strings.Join(results, "\r\n")
+    if failed { return errors.New(summary) }
+    if len(pages) > 1 { report(summary) }
+    return nil
+}
+
+func (a assignment) pullPage(ctx context.Context, fetcher scrape.Fetcher, report func(string)) error {
     var job struct {
         URL string
         DealershipID string
@@ -104,7 +164,6 @@ func (a assignment) pull(ctx context.Context, report func(string)) error {
     }
     browser, closeBrowser := scrape.NewChromeBrowser(true)
     defer closeBrowser()
-    fetcher := scrape.NewHTTPFetcherWithTimeout(30*time.Second)
     engine := scrape.Service{
         Browser: browser, Fetcher: fetcher, Concurrency: 4,
         DetailFetcher: scrape.HTMLDetailFetcher{Fetcher: fetcher, Browser: browser, ImageSizes: scrape.NewImageSizeCache()},
@@ -147,7 +206,7 @@ func (a assignment) pull(ctx context.Context, report func(string)) error {
     }
     if err := ctx.Err(); err != nil { return err }
     report(fmt.Sprintf("Uploading %d vehicles…", len(result.Items)))
-    var receipt struct { CachedItems int }
+    var receipt struct { CachedItems int; Upserted *bool }
     if err := a.request(ctx, result.Items, &receipt); err != nil {
         if errors.Is(err, context.Canceled) {
             return errors.New("Upload interrupted. Check TapToSign to see if it was received.")
@@ -155,6 +214,9 @@ func (a assignment) pull(ctx context.Context, report func(string)) error {
         return err
     }
     if receipt.CachedItems != len(result.Items) { return errors.New("Inventory Getter did not confirm the full upload.") }
+    if receipt.Upserted != nil && !*receipt.Upserted {
+        return errors.New("Upload cached, but TapToSign did not confirm the import.")
+    }
     report(fmt.Sprintf("Saved %d vehicles to Inventory Getter at %s.", receipt.CachedItems, time.Now().Format("3:04 PM")))
     return nil
 }

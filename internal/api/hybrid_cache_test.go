@@ -499,3 +499,22 @@ func TestOverlappingFreshStockPullsKeepBothResults(t *testing.T) {
 		}
 	}
 }
+
+func TestTwoPagePreviewRequiresExactCache(t *testing.T) {
+	const first, second = "https://fixture.invalid/new", "https://fixture.invalid/used"
+	st := store.NewMemoryResultStore()
+	ctx := context.Background()
+	if err := st.UpsertCachedInventory(ctx, store.CachedInventory{SourceURL:first, Items:[]model.InventoryItem{{StockID:"FIRST"}}, UpdatedAt:time.Now()}); err != nil { t.Fatal(err) }
+	if err := st.FlagProtectedURL(ctx, store.ProtectedURL{SourceURL:first}); err != nil { t.Fatal(err) }
+	s := NewServer(config.Config{ServiceKey:"k"}, zap.NewNop(), scrape.Service{}, config.NewLoader(t.TempDir()), st, testMetrics(), nil, nil, nil)
+	for _, tc := range []struct{url string; exact bool; status int}{
+		{second,false,200}, {second,true,404}, {first,true,200},
+	} {
+		body,_ := json.Marshal(ScrapeOnceRequest{DealershipID:"dealer",SourceURL:tc.url,SiteConfig:&config.SiteConfig{}})
+		r := httptest.NewRequest("POST","/v1/scrape/once",bytes.NewReader(body))
+		if tc.exact { r.Header.Set("X-TTS-Exact-Inventory-Page","1") }
+		w := httptest.NewRecorder()
+		s.handleScrapeOnce(w,r)
+		if w.Code != tc.status || (tc.status == 200) != strings.Contains(w.Body.String(),"FIRST") { t.Fatalf("%+v: %d %s",tc,w.Code,w.Body) }
+	}
+}

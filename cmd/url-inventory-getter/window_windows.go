@@ -14,7 +14,7 @@ import (
     "golang.org/x/sys/windows/registry"
 )
 
-const appVersion = "1.0.0"
+const appVersion = "1.1.0"
 const windowTitle = "TapToSign Inventory Getter v" + appVersion
 const (
     runID = 101 + iota
@@ -160,7 +160,7 @@ func runDesktop() error {
         if uint64(option.minutes) == minutes { ui.interval = i }
     }
     hwnd, _, err := user32.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(winText(profileID))), uintptr(unsafe.Pointer(winText(windowTitle))),
-        0x00CA0000, 0x80000000, 0x80000000, 580, 344, 0, 0, instance, 0)
+        0x00CA0000, 0x80000000, 0x80000000, 580, 404, 0, 0, instance, 0)
     if hwnd == 0 { return err }
     ui.window = hwnd
     defer func() {
@@ -247,8 +247,10 @@ func windowProc(window uintptr, msg uint32, wParam, lParam uintptr) uintptr {
 }
 
 func (u *desktopWindow) createControls() error {
-    u.control("STATIC", "Inventory page from Scrape Settings", 0, 20, 16, 510, 20, 0)
-    source := u.control("EDIT", u.assignment.source, 0x810880, 20, 39, 520, 25, 0)
+    pages := u.assignment.source
+    if u.assignment.secondarySource != "" { pages += "\r\n"+u.assignment.secondarySource }
+    u.control("STATIC", "Inventory pages from Scrape Settings", 0, 20, 8, 510, 20, 0)
+    source := u.control("EDIT", pages, 0x810884, 20, 30, 520, 42, 0)
     u.control("STATIC", "Pull frequency", 0, 20, 86, 110, 23, 0)
     // CBS_DROPDOWNLIST without CBS_SORT keeps indices aligned with intervals.
     u.frequency = u.control("COMBOBOX", "", 0x00210003, 135, 82, 205, 245, frequencyID)
@@ -258,10 +260,11 @@ func (u *desktopWindow) createControls() error {
     send(u.frequency, 0x14E, uintptr(u.interval), 0)
     u.runNow = u.control("BUTTON", "Pull Now", 0x10000, 380, 78, 160, 32, runID)
     u.startup = u.control("BUTTON", "Start minimized when I sign in to Windows", 0x10003, 20, 121, 520, 25, startupID)
-    u.status = u.control("STATIC", "Ready to pull inventory.", 0x80, 20, 164, 520, 48, 0)
-    u.nextLabel = u.control("STATIC", "", 0, 20, 214, 520, 24, 0)
-    u.control("STATIC", "Close minimizes this window. Quit stops scheduled pulls.", 0, 20, 258, 414, 24, 0)
-    quit := u.control("BUTTON", "Quit", 0x10000, 450, 249, 90, 32, quitID)
+    // Read-only, wrapped status lines with scrolling for long URLs and errors.
+    u.status = u.control("EDIT", "Ready to pull inventory.", 0x200844, 20, 164, 520, 104, 0)
+    u.nextLabel = u.control("STATIC", "", 0, 20, 274, 520, 24, 0)
+    u.control("STATIC", "Close minimizes this window. Quit stops scheduled pulls.", 0, 20, 318, 414, 24, 0)
+    quit := u.control("BUTTON", "Quit", 0x10000, 450, 309, 90, 32, quitID)
     if source == 0 || u.frequency == 0 || u.runNow == 0 || u.startup == 0 || u.status == 0 || u.nextLabel == 0 || quit == 0 {
         return errors.New("Windows could not create the inventory controls.")
     }
@@ -356,10 +359,12 @@ func (u *desktopWindow) schedule() {
 // timer as an automatic one, and the next interval starts after completion.
 func (u *desktopWindow) startPull() {
     if u.cancel != nil || u.quitting { return }
-    ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+    timeout := time.Hour
+    if u.assignment.secondarySource != "" { timeout *= 2 }
+    ctx, cancel := context.WithTimeout(context.Background(), timeout)
     u.cancel = cancel
     setText(u.runNow, "Stop Pull")
-    setText(u.status, "Checking the saved inventory page…")
+    setText(u.status, "Checking settings…\r\n"+u.assignment.source)
     u.pullStarted = time.Now()
     setText(u.nextLabel, "Elapsed time    0:00")
     go func() {
@@ -376,7 +381,8 @@ func (u *desktopWindow) stopPull() {
     if u.cancel == nil || u.stopping { return }
     u.stopping = true
     enable(u.runNow, false)
-    setText(u.status, "Stopping inventory pull…")
+    // Keep the active URL visible until the worker reports the outcome.
+    setText(u.runNow, "Stopping…")
     u.cancel()
 }
 
@@ -401,11 +407,11 @@ func (u *desktopWindow) tick() {
             }
             for len(u.progress) > 0 { setText(u.status, <-u.progress) }
             if u.stopping && err == nil {
-                setText(u.status, "Inventory was saved before the pull could be stopped.")
-            } else if u.stopping && errors.Is(err, context.Canceled) {
-                setText(u.status, "Pull stopped.")
+                pages := u.assignment.source
+                if u.assignment.secondarySource != "" { pages += "\r\n"+u.assignment.secondarySource }
+                setText(u.status, "Inventory was saved before the pull could be stopped.\r\n"+pages)
             } else if err != nil {
-                setText(u.status, fmt.Sprintf("Pull failed at %s. %s", time.Now().Format("3:04 PM"), err))
+                setText(u.status, fmt.Sprintf("%s  %s", time.Now().Format("3:04 PM"), err))
             }
             u.stopping = false
             setText(u.runNow, "Pull Now")

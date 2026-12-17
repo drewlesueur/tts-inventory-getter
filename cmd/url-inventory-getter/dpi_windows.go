@@ -58,7 +58,7 @@ func (u *desktopWindow) applyDPI(dpi, suggested uintptr) {
         setPos.Call(u.window, 0, uintptr(bounds.Left), uintptr(bounds.Top),
             uintptr(bounds.Right-bounds.Left), uintptr(bounds.Bottom-bounds.Top), keepOrderAndFocus)
     } else {
-        setPos.Call(u.window, 0, 0, 0, scale(580), scale(344), keepOrderAndFocus|0x0002) // SWP_NOMOVE
+        setPos.Call(u.window, 0, 0, 0, scale(580), scale(404), keepOrderAndFocus|0x0002) // SWP_NOMOVE
     }
     for _, c := range u.controls {
         if u.font != 0 { send(c.handle, 0x0030, u.font, 1) } // WM_SETFONT

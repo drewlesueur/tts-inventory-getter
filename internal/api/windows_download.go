@@ -1,6 +1,7 @@
 package api
 
 import (
+    "bytes"
     "context"
     "fmt"
     "io"
@@ -50,9 +51,27 @@ func (s *Server) windowsDownload(w http.ResponseWriter, r *http.Request) {
         return
     }
     w.Header().Set("Cache-Control", "no-store")
+    if supportsSecondPage(file, info.Size()) {
+        w.Header().Set("X-TTS-Windows-Pages", "2")
+    }
     w.Header().Set("Content-Type", "application/octet-stream")
     w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
     io.Copy(w, file)
+}
+
+// A prebuilt template or on-demand checkout can lag behind this server.
+// encoding/json needs the assignment field tag in the executable's type
+// metadata even in stripped builds. Check the same file we will stream,
+// without advancing its offset or buffering a whole EXE per request.
+func supportsSecondPage(file io.ReaderAt, size int64) bool {
+    tag := []byte(`json:"secondaryToken,omitempty"`)
+    buf := make([]byte, 64<<10)
+    for offset := int64(0); offset < size; offset += int64(len(buf)-len(tag)+1) {
+        n, err := file.ReadAt(buf, offset)
+        if bytes.Contains(buf[:n], tag) { return true }
+        if err != nil { break }
+    }
+    return false
 }
 
 func buildWindowsGetter(parent context.Context, path string) error {
