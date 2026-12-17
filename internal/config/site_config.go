@@ -42,7 +42,17 @@ func (s SiteConfig) RequiresLiveInventory() bool {
 	return s.CarsCommerce != nil && s.CarsCommerce.SkipUnstockedInTransit
 }
 
+// InventoryListingURL keeps existing SAI assignments working after the
+// dealer redirected its old listing URL to the homepage.
+func InventoryListingURL(raw string) string {
+	if strings.TrimSuffix(raw, "/") == "https://www.saiautosale.com/cars-for-sale" {
+		return "https://www.saiautosale.com/inventory?clearall=1"
+	}
+	return raw
+}
+
 type ListPageConfig struct {
+	VINSelector     string           `yaml:"vinSelector,omitempty" json:"vinSelector,omitempty"`
 	WaitSelectors   []string         `yaml:"waitSelectors" json:"waitSelectors"`
 	CardSelector    string           `yaml:"cardSelector" json:"cardSelector"`
 	TitleSelector   string           `yaml:"titleSelector" json:"titleSelector"`

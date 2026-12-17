@@ -213,6 +213,8 @@ func populateDetailsFromHTML(ctx context.Context, sizeCache *ImageSizeCache, ite
 	}
 	if site.Name == txWorkTrucksSite {
 		fillTXWorkTrucksDetails(&item, doc)
+	} else if site.Name == goliathSite {
+		fillGoliathDetails(&item, doc)
 	} else {
 		fillCommonVehicleFields(&item, doc, html)
 	}

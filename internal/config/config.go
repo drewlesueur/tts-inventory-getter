@@ -12,20 +12,15 @@ import (
 // hybrid worker and served from the cloud's URL-keyed cache.
 var DefaultCacheOnlyURLs = []string{
 	"https://www.jjsadobeauto.com/cars-for-sale",
-	"https://www.saiautosale.com/cars-for-sale",
 	"https://www.sandiegoautosolutions.com/cars-for-sale",
 	"https://www.signatureautoutah.com/inventory/",
 	"https://www.snbmotors.com/cars-for-sale",
-	"https://www.usedvwaudi.com/search-used-cars-near-phoenix",
 	// Team Velocity landing page; served from cache, refreshed by the local
 	// worker (the expander in teamvelocity.go handles the local live scrape).
 	"https://www.nelsonmazdacoolsprings.com/inventory",
 	// DealerCenter behind Cloudflare; blocks non-US and datacenter IPs, so the
 	// cloud can never scrape it live — local Brave+VPN worker refreshes it.
 	"https://www.postfallsmotors.com/inventory",
-	// DealerOn Cosmos SPA; needs the dealeron.go expander + working curl_cffi,
-	// which the deployed cloud binary lacks — refreshed by the local worker.
-	"https://www.markmillersubarusouthtowne.com/new-inventory",
 	// DealerCenter behind Cloudflare (US-only firewall, datacenter IPs blocked);
 	// cloud can never scrape it live — local Brave+VPN worker refreshes it.
 	"https://www.automotiveambitions.com/inventory",
@@ -35,21 +30,6 @@ var DefaultCacheOnlyURLs = []string{
 	// Dealer.com. Unprotected, but a cloud live scrape takes 420s and fails every
 	// detail fetch, vs 6s locally — cache-only until the cloud is fixed.
 	"https://www.babbittford.com/all-inventory/index.htm",
-	// iMotor. The cloud lacks the card/__NEXT_DATA__ dedupe fix, so a live scrape
-	// there returns every truck twice (63 for a 32-truck lot).
-	"https://christensentrucksales.com/inventory",
-	// Dealr. Unprotected, but its pager has no hrefs — without the ?page=N
-	// synthesizer the cloud would cache page 1 only (50 of 251).
-	"https://www.utahusedcarfactory.com/inventory",
-	// DealerCarSearch (i10r theme). Unprotected and cloud-reachable, but the
-	// cloud has no config for it and its python layer is down.
-	"https://www.gbautosales.com/inventory",
-	// RV dealer (theme-builder). Unprotected; cache-only until the cloud has
-	// this config, without which it would extract nothing useful.
-	"https://www.bobbycombsrvcenter.com/inventory",
-	// DealerSync. Unprotected, but the cloud has no config and would pick up the
-	// Handlebars template cards instead of the 15 real ones.
-	"https://www.dnkselect.com/pre-owned-cars",
 	// CarsForSale classic theme behind DataDome; needs the local bot-protection
 	// chain (Brave/Camoufox).
 	"https://www.statestreettruckstop.com/cars-for-sale",

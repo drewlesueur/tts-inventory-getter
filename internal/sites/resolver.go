@@ -110,7 +110,7 @@ func safeRender(ctx context.Context, browser Renderer, sourceURL string) (html s
 }
 
 func cacheKeyForSourceURL(sourceURL string) string {
-	u, err := url.Parse(sourceURL)
+	u, err := url.Parse(config.InventoryListingURL(sourceURL))
 	if err != nil || u.Host == "" {
 		return "url::" + strings.ToLower(strings.TrimSpace(sourceURL))
 	}

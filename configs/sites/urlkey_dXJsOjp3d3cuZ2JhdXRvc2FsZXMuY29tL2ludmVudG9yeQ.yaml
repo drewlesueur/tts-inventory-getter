@@ -15,6 +15,7 @@ listPage:
     cardSelector: .invMainCell
     titleSelector: .i10r_vehicleTitle
     urlSelector: a[href*='/vdp/']
+    vinSelector: .i10r_optVin
     stockSelector: .i10r_optStock
     priceSelector: .i10r_priceWrap .price-2, .i10r_priceWrap [class*='price-']
     mileageSelector: .i10r_optMileage

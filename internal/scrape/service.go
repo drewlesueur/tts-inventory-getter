@@ -158,6 +158,7 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 		}
 		cookies = merged
 	}
+	sourceURL = config.InventoryListingURL(sourceURL)
 	firstHTML, renderErr := s.fetchListHTML(ctx, sourceURL, site, opts.BrowserStrategy, cookies)
 	if renderErr != nil {
 		reportProgress(opts, "render_failed", 0)
@@ -185,6 +186,24 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 	errs := make([]model.StructuredError, 0, len(pageErrs))
 	errs = append(errs, pageErrs...)
 	for _, page := range pages {
+		// These single-page templates have an authoritative inventory index.
+		// Do not also extract the partial set of visible cards.
+		switch site.Name {
+		case usedVWAudiSite:
+			items, failures := extractUsedVWAudi(page.html)
+			allItems = append(allItems, items...)
+			errs = append(errs, failures...)
+			reportItemsProgress(opts, "items_extracted", allItems)
+			continue
+		case goliathSite:
+			items, err := goliathListings(ctx, s.Fetcher, page.html)
+			if err != nil {
+				return RunResult{Errors: []model.StructuredError{{Code: "INVENTORY_INDEX_FAILED", Message: err.Error()}}}
+			}
+			allItems = append(allItems, items...)
+			advertisedTotal = len(items)
+			continue
+		}
 		haveStructuredItems := false
 		for _, ex := range s.Extractors {
 			if _, isRegex := ex.(RegexExtractor); isRegex && haveStructuredItems {
@@ -266,6 +285,11 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 		allItems[i] = applyItemAliases(allItems[i], opts.DealershipID, opts.SourceURL)
 	}
 	allItems = Dedupe(allItems)
+	if site.Name == goliathSite {
+		if err := validateGoliathInventory(allItems, advertisedTotal); err != nil {
+			return RunResult{Errors: append(errs, model.StructuredError{Code: "INCOMPLETE_INVENTORY", Message: err.Error()}), AdvertisedTotal: advertisedTotal}
+		}
+	}
 	allItems, invalidCount := filterInvalidInventoryItems(allItems)
 	RecordDiagnostic(ctx,model.DiagnosticEvent{Stage:"validation",URL:sourceURL,Count:len(allItems),Message:fmt.Sprintf("accepted=%d; rejected=%d",len(allItems),invalidCount)})
     if invalidCount > 0 {
@@ -1544,6 +1568,7 @@ func isTimeoutLikeErr(err error) bool {
 func (s Service) ScrapeOnceRaw(ctx context.Context, sourceURL string, site config.SiteConfig) (result RunResult) {
     ctx, diagnostics := WithDiagnostics(ctx)
     defer func(){result.Diagnostics=diagnostics.Snapshot()}()
+	sourceURL = config.InventoryListingURL(sourceURL)
 	var html string
 	var fetchErr error
 

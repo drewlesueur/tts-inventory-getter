@@ -67,6 +67,9 @@ func (d DOMExtractor) Extract(_ context.Context, html, pageURL string, site conf
 			item.Images = []string{img}
 		}
 		item.StockID = s.Find(site.ListPage.StockSelector).First().Text()
+		if site.ListPage.VINSelector != "" {
+			item.VIN = findVINInText(s.Find(site.ListPage.VINSelector).First().Text())
+		}
 		item.Price = s.Find(site.ListPage.PriceSelector).First().Text()
 		if strings.EqualFold(clean(item.Price), "today's price") || strings.EqualFold(clean(item.Price), "todays price") || !priceAmountRe.MatchString(item.Price) {
 			if p := extractBestPriceText(s.Text()); p != "" {
