@@ -1,0 +1,32 @@
+name: url::www.incredibleautosalesclearfield.com/cars-for-sale
+baseUrl: https://www.incredibleautosalesclearfield.com/cars-for-sale
+listPage:
+    waitSelectors:
+        - li.vehicle-snapshot
+    # Navigation, filters, and the pager also use li. Only follow vehicle links.
+    cardSelector: li.vehicle-snapshot:has(a[href*='/details/'])
+    titleSelector: .vehicle-snapshot__title
+    urlSelector: a[href*='/details/']
+    stockSelector: '[data-stock], [data-stock-no], [data-vehicle-stock-no], [itemprop=''sku'']'
+    priceSelector: '.vehicle-snapshot__main-info-item:contains("Price") .vehicle-snapshot__main-info'
+    mileageSelector: '.vehicle-snapshot__main-info-item:contains("Mileage") .vehicle-snapshot__main-info'
+    imageSelector: img
+    totalSelector: .data-inventory-total-records
+    pagination:
+        type: page_number
+        nextSelector: .data-button-next-page
+        loadMoreSelector: ""
+        maxPages: 20
+        infiniteScroll: false
+        scrollMaxAttempts: 0
+        clickMaxAttempts: 0
+detailPage:
+    imageSelectors:
+        - '[class*=''gallery''] img'
+        - img[data-src*='carsforsale.com']
+        - img[src*='carsforsale.com']
+    vinSelector: '.js-vin-message, [itemprop=''vehicleIdentificationNumber''], [data-vin]'
+    stockSelector: '.vdp-info-block__info-item-text:contains("Stock #") .vdp-info-block__info-item-description'
+# A stock search field is not a vehicle. Do not mine the full page for stock IDs.
+discovery:
+    notes: Based on the Incredible Auto Sales Bountiful CarsForSale template.
