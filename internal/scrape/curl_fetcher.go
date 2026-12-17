@@ -5,10 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strings"
 	"time"
+
+	"go.uber.org/zap"
 )
 
 // CurlFetcher delegates HTTP fetches to the Python curl_cffi script which
@@ -18,6 +21,7 @@ type CurlFetcher struct {
 	ScriptPath  string // path to fetch_page.py
 	PythonBin   string // e.g. "python3.11" or "python3"
 	CookieStore *CookieStore
+	Logger      *zap.Logger
 	// Fallback is a plain HTTP fetcher used when the Python subprocess can't run
 	// (e.g. wrong PYTHON_BIN) or errors. Non-DataDome sites scrape fine via plain
 	// HTTP, so a Python misconfig should not break them.
@@ -91,6 +95,11 @@ func (c *CurlFetcher) fetchWithCookieOpts(ctx context.Context, rawURL, cookie st
     var stderr boundedDiagnosticBuffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
+	if c.Logger != nil {
+		logger := c.Logger.With(zap.String("url", DiagnosticURL(rawURL)), zap.String("method", method))
+		logger.Info("Python page fetch started")
+		cmd.Stderr = io.MultiWriter(&stderr, &subprocessProgress{logger: logger, started: started})
+	}
 
 	// In rendered mode the plain-HTTP fallback is worse than useless: the
 	// caller escalated precisely because HTTP returned a card-less shell, and

@@ -6,12 +6,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os/exec"
 	"strings"
     "time"
 
 	"github.com/drewlesueur/tts-inventory-getter/internal/config"
 	"github.com/drewlesueur/tts-inventory-getter/internal/model"
+	"go.uber.org/zap"
 )
 
 // BatchDetailFetcher renders all detail pages in a single Camoufox session
@@ -23,6 +25,7 @@ type BatchDetailFetcher struct {
 	PythonBin   string
 	ImageSizes  *ImageSizeCache
 	CookieStore *CookieStore
+	Logger      *zap.Logger
 	MaxPages    int // cap on detail pages fetched per run (0 = unlimited)
 }
 
@@ -140,6 +143,12 @@ func (b *BatchDetailFetcher) fetchAll(ctx context.Context, urls []string) (outpu
 	cmd.Stdin = bytes.NewReader(input)
 	var stderr boundedDiagnosticBuffer
 	cmd.Stderr = &stderr
+	logger := b.Logger
+	if logger != nil {
+		logger = logger.With(zap.Int("requested", len(urls)))
+		logger.Info("Python detail batch started")
+		cmd.Stderr = io.MultiWriter(&stderr, &subprocessProgress{logger: logger, started: started})
+	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, fmt.Errorf("batch detail stdout pipe failed: %w", err)
@@ -181,6 +190,11 @@ func (b *BatchDetailFetcher) fetchAll(ctx context.Context, urls []string) (outpu
 			}
 		case l.URL != "":
 			results[l.URL] = l.HTML
+			count := len(results)
+			if logger != nil && (count == 1 || count%10 == 0 || count == len(urls)) {
+				logger.Info("Python detail batch progress", zap.Int("received", count),
+					zap.Duration("elapsed", time.Since(started)))
+			}
 		}
 	}
 

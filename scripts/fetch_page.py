@@ -157,6 +157,7 @@ def try_curl_cffi(url: str, cookie: str):
         # burned 30s on every page before falling through to Brave, which is
         # most of why a 4-page CarsForSale walk took 28 minutes on 2026-09-28.
         # Connect fails fast; reads still get the full budget.
+        print("SCRAPE_PROGRESS http_request", file=sys.stderr, flush=True)
         resp = session.get(url, headers=headers, timeout=(6, 30))
     except TypeError:
         resp = session.get(url, headers=headers, timeout=30)
@@ -190,6 +191,7 @@ def try_brave_cdp(url: str):
     import urllib.request
 
     cdp = os.environ.get("BRAVE_CDP_URL", "http://localhost:9222")
+    print("SCRAPE_PROGRESS browser_check", file=sys.stderr, flush=True)
     try:
         urllib.request.urlopen(f"{cdp}/json/version", timeout=2)
     except Exception:
@@ -205,6 +207,7 @@ def try_brave_cdp(url: str):
 
     print(f"[brave] fetching via user browser at {cdp}", file=sys.stderr)
     try:
+        print("SCRAPE_PROGRESS browser_connect", file=sys.stderr, flush=True)
         with guarded_sync_browser(sync_playwright) as p:
             browser = p.chromium.connect_over_cdp(cdp)
             ctx = browser.contexts[0] if browser.contexts else browser.new_context()
@@ -220,6 +223,7 @@ def try_brave_cdp(url: str):
                     pass
                 # Slow dealer sites through the VPN tunnel routinely take 30-40s
                 # to domcontentloaded; 45s cut them off at the edge.
+                print("SCRAPE_PROGRESS browser_navigation", file=sys.stderr, flush=True)
                 resp = page.goto(url, wait_until="domcontentloaded", timeout=90000)
                 page.wait_for_timeout(5000)
 
@@ -253,6 +257,7 @@ def try_brave_cdp(url: str):
                 # sat on the interstitial at 25s and served the real page at 60s,
                 # so every Cloudflare site failed at ~20s. Only challenged pages
                 # pay this wait; a clear page breaks on the first check.
+                print("SCRAPE_PROGRESS browser_challenge_check", file=sys.stderr, flush=True)
                 for _ in range(32):
                     if not is_blocked(html):
                         break
@@ -269,6 +274,7 @@ def try_brave_cdp(url: str):
                 # mid-render, so breaking on the first stable size returned a
                 # 475KB half-hydrated document with 0 cards where the settled
                 # page is 652KB with 20.
+                print("SCRAPE_PROGRESS browser_content_stabilization", file=sys.stderr, flush=True)
                 prev, stable = -1, 0
                 for _ in range(20):
                     size = len(html)
@@ -288,6 +294,7 @@ def try_brave_cdp(url: str):
                 try:
                     import time as _time
 
+                    print("SCRAPE_PROGRESS browser_scroll", file=sys.stderr, flush=True)
                     scroll_deadline = _time.monotonic() + 45
                     last_h = -1
                     for _ in range(40):
@@ -333,6 +340,7 @@ async def try_camoufox(url: str):
 
     print("[camoufox] launching Firefox...", file=sys.stderr)
     try:
+        print("SCRAPE_PROGRESS camoufox_launch", file=sys.stderr, flush=True)
         async with guarded_async_browser(new_camoufox) as browser:
             page = await browser.new_page()
 
@@ -343,6 +351,7 @@ async def try_camoufox(url: str):
             root = "{0.scheme}://{0.netloc}/".format(urlparse(url))
             if root.rstrip("/") != url.rstrip("/"):
                 try:
+                    print("SCRAPE_PROGRESS camoufox_warmup", file=sys.stderr, flush=True)
                     await page.goto(root, wait_until="domcontentloaded", timeout=30000)
                     for _ in range(5):
                         await asyncio.sleep(2)
@@ -352,9 +361,11 @@ async def try_camoufox(url: str):
                 except Exception as e:
                     print(f"[camoufox] warm-up skipped: {e}", file=sys.stderr)
 
+            print("SCRAPE_PROGRESS camoufox_navigation", file=sys.stderr, flush=True)
             response = await page.goto(url, wait_until="domcontentloaded")
 
             # Wait for DataDome to clear (usually instant with Camoufox)
+            print("SCRAPE_PROGRESS camoufox_challenge_check", file=sys.stderr, flush=True)
             passed = False
             for attempt in range(8):
                 await asyncio.sleep(3)
@@ -367,6 +378,7 @@ async def try_camoufox(url: str):
                 print(f"[camoufox] still blocked at {(attempt+1)*3}s...", file=sys.stderr)
 
             if passed:
+                print("SCRAPE_PROGRESS camoufox_card_load", file=sys.stderr, flush=True)
                 # Let the initial card grid finish loading before counting.
                 try:
                     await page.wait_for_load_state("networkidle", timeout=10000)

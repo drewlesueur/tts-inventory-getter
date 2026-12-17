@@ -124,6 +124,14 @@ func (s Service) ScrapeOnce(ctx context.Context, sourceURL string, site config.S
 func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, site config.SiteConfig, opts Options) (result RunResult) {
     ctx, diagnostics := WithDiagnostics(ctx)
     started := time.Now()
+	if s.Logger != nil {
+		s.Logger.Info("inventory scrape started", zap.String("url", DiagnosticURL(sourceURL)))
+		defer func() {
+			s.Logger.Info("inventory scrape finished", zap.String("url", DiagnosticURL(sourceURL)),
+				zap.Int("items", len(result.Items)), zap.Int("errors", len(result.Errors)),
+				zap.Duration("elapsed", time.Since(started)), zap.Error(ctx.Err()))
+		}()
+	}
     diagnostics.Add(model.DiagnosticEvent{Stage:"configuration", Method:opts.BrowserStrategy, URL:sourceURL, Message:fmt.Sprintf("site=%s; cardSelector=%s; maxPages=%d; maxItems=%d; detailsSkipped=%t; batchDetails=%t; inlineDetails=%t; enrichment=%t",site.Name,site.ListPage.CardSelector,site.ListPage.Pagination.MaxPages,site.ListPage.MaxItems,site.DetailPage.Skip,s.BatchDetailFetcher!=nil,s.DetailFetcher!=nil,opts.EnableAIEnrichment)})
     defer func() {
         message := fmt.Sprintf("items=%d; errors=%d",len(result.Items),len(result.Errors))
@@ -235,6 +243,10 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 	// recover them without any per-site selectors — so opting in per config meant
 	// silently shipping incomplete records. Costs one request per vehicle.
 	detailsWanted := !site.DetailPage.Skip
+	if detailsWanted && s.Logger != nil {
+		s.Logger.Info("vehicle detail stage started", zap.String("url", DiagnosticURL(sourceURL)),
+			zap.Int("items", len(allItems)))
+	}
 	if detailsWanted && s.BatchDetailFetcher != nil {
 		// Render all detail pages in one Camoufox session (fast, DataDome-safe).
 		// On error (e.g. run deadline killed the batch) populated still carries
@@ -374,6 +386,10 @@ func (s Service) fetchDetailsInline(ctx context.Context, allItems []model.Invent
 	// the work count separately and serialize updates with the item writes.
 	checked := 0
 	reportDetails := func() {
+		if s.Logger != nil && (checked == 0 || checked%10 == 0 || checked == len(pending)) {
+			s.Logger.Info("inline vehicle detail progress", zap.String("url", DiagnosticURL(sourceURL)),
+				zap.Int("checked", checked), zap.Int("total", len(pending)), zap.Int("errors", len(errs)))
+		}
 		if opts.Progress != nil {
 			opts.Progress(Progress{Stage: "details_progress", TotalItems: model.ScrapedInventoryCount(allItems),
 				DetailsChecked: checked, DetailsTotal: len(pending)})
@@ -559,6 +575,10 @@ func (s Service) fetchListHTML(ctx context.Context, pageURL string, site config.
 	for _, b := range []Browser{primary, secondary} {
 		if b == nil {
 			continue
+		}
+		if s.Logger != nil {
+			s.Logger.Info("listing browser render started", zap.String("url", DiagnosticURL(pageURL)),
+				zap.String("browser", fmt.Sprintf("%T", b)))
 		}
 		h, err := b.Render(ctx, pageURL, site)
 		if err != nil {

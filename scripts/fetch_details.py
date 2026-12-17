@@ -230,6 +230,7 @@ async def fetch_all(urls, cookie=""):
     blocked = []
 
     # 1. Fast path: curl_cffi concurrently (non-DataDome sites need no browser).
+    print("SCRAPE_PROGRESS detail_http_requests", file=sys.stderr, flush=True)
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
         for url, html in ex.map(functools.partial(curl_fetch_one, cookie=cookie), urls):
             if html:
@@ -242,6 +243,7 @@ async def fetch_all(urls, cookie=""):
     # 1.5. User's VPN'd browser over CDP, one session for the batch. The only
     # path into sites that firewall this machine's IP (see fetch_page.py).
     if blocked:
+        print("SCRAPE_PROGRESS detail_browser_requests", file=sys.stderr, flush=True)
         got = await brave_cdp_fetch(blocked)
         for url, html in got.items():
             results[url] = html
@@ -253,6 +255,7 @@ async def fetch_all(urls, cookie=""):
     # 2. Slow path: Camoufox only for URLs that were blocked/failed.
     dd_cookie = ""
     if blocked:
+        print("SCRAPE_PROGRESS detail_camoufox_requests", file=sys.stderr, flush=True)
         try:
             import camoufox.async_api  # noqa: F401
             cam_results, dd_cookie = await camoufox_fetch(blocked)

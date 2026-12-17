@@ -78,6 +78,7 @@ func main() {
 	if cfg.FetchScriptPath != "" {
 		if _, statErr := os.Stat(cfg.FetchScriptPath); statErr == nil {
 			cf := scrape.NewCurlFetcher(cfg.FetchScriptPath, cfg.PythonBin, cookieStore)
+			cf.Logger = logger
 			cf.Fallback = httpFetcher // plain HTTP fallback for non-DataDome sites / python misconfig
 			activeFetcher = cf
 			logger.Info("curl_cffi fetcher enabled", zap.String("script", cfg.FetchScriptPath), zap.String("python", cf.PythonBin))
@@ -87,6 +88,7 @@ func main() {
 		if _, statErr := os.Stat(cfg.DetailScriptPath); statErr == nil {
 			imgSizes := scrape.NewImageSizeCache()
 			batchDetailFetcher = scrape.NewBatchDetailFetcher(cfg.DetailScriptPath, cfg.PythonBin, imgSizes, cookieStore)
+			batchDetailFetcher.Logger = logger
 			batchDetailFetcher.MaxPages = cfg.DetailMaxPages
 			logger.Info("batch detail fetcher enabled", zap.String("script", cfg.DetailScriptPath), zap.String("python", batchDetailFetcher.PythonBin), zap.Int("maxPages", cfg.DetailMaxPages))
 		}
