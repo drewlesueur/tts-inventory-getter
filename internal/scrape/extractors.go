@@ -48,6 +48,16 @@ func (d DOMExtractor) Extract(_ context.Context, html, pageURL string, site conf
 	items := make([]model.InventoryItem, 0)
 	doc.Find(site.ListPage.CardSelector).Each(func(_ int, s *goquery.Selection) {
 		item := model.InventoryItem{}
+		// TX Work Trucks publishes a stock index before JavaScript renders the
+		// cards. Seed only vehicle URLs so an unfetched detail cannot pass as
+		// a vehicle on the strength of a navigation title alone.
+		if site.Name == txWorkTrucksSite && s.Is("li") && s.Closest(".txw-inv__stock").Length() > 0 {
+			href := chooseBestCardURL(s, site.ListPage.URLSelector)
+			if strings.HasPrefix(href, "https://txworktrucks.com/vehicle/") {
+				items = append(items, model.InventoryItem{URL: href})
+			}
+			return
+		}
 		item.Title = s.Find(site.ListPage.TitleSelector).First().Text()
 		if href := chooseBestCardURL(s, site.ListPage.URLSelector); href != "" {
 			item.URL = href

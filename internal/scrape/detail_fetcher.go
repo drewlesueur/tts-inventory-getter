@@ -211,7 +211,11 @@ func populateDetailsFromHTML(ctx context.Context, sizeCache *ImageSizeCache, ite
 			}
 		}
 	}
-	fillCommonVehicleFields(&item, doc, html)
+	if site.Name == txWorkTrucksSite {
+		fillTXWorkTrucksDetails(&item, doc)
+	} else {
+		fillCommonVehicleFields(&item, doc, html)
+	}
 	return NormalizeItem(item.URL, item), nil
 }
 

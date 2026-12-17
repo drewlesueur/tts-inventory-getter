@@ -331,6 +331,11 @@ func filterInvalidInventoryItems(items []model.InventoryItem) ([]model.Inventory
 // deliberately excluded: they are refinements, and requiring them would force a
 // request for every vehicle on sites that already supply identity and pricing.
 func detailFetchWouldAddNothing(it model.InventoryItem) bool {
+	// TX Work Trucks can publish a marketing headline without a year or
+	// model. The detail page supplies the VIN-matched identity.
+	if it.Year == "" && strings.HasPrefix(it.URL, "https://txworktrucks.com/vehicle/") {
+		return false
+	}
 	for _, v := range []string{it.Title, it.URL, it.VIN, it.StockID, it.Price, it.Mileage, it.PrimaryImage} {
 		if strings.TrimSpace(v) == "" {
 			return false
