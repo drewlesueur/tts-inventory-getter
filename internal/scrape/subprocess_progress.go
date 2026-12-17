@@ -45,7 +45,10 @@ func (p *subprocessProgress) logStage(line string) {
 	case prefix + "http_request", prefix + "browser_check", prefix + "browser_connect",
 		prefix + "browser_navigation", prefix + "browser_challenge_check",
 		prefix + "browser_content_stabilization", prefix + "browser_scroll",
-		prefix + "camoufox_launch", prefix + "camoufox_warmup",
+		prefix + "camoufox_launch", prefix + "camoufox_slot_acquired",
+		prefix + "camoufox_init_fingerprint", prefix + "camoufox_generate_fingerprint",
+		prefix + "camoufox_create_manager", prefix + "camoufox_start_browser",
+		prefix + "camoufox_open_tab", prefix + "camoufox_tab_ready", prefix + "camoufox_warmup",
 		prefix + "camoufox_navigation", prefix + "camoufox_challenge_check",
 		prefix + "camoufox_card_load", prefix + "detail_http_requests",
 		prefix + "detail_browser_requests", prefix + "detail_camoufox_requests":

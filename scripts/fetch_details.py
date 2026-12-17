@@ -82,20 +82,27 @@ def new_camoufox():
     """AsyncCamoufox with a pre-generated fingerprint (bypasses headless-server
     screen-detection that breaks browserforge header generation). Honors
     SCRAPER_PROXY for residential-proxy routing."""
+    print("SCRAPE_PROGRESS camoufox_slot_acquired", file=sys.stderr, flush=True)
     from camoufox.async_api import AsyncCamoufox
     from browserforge.fingerprints import FingerprintGenerator, Screen
-    fp = FingerprintGenerator(
+    print("SCRAPE_PROGRESS camoufox_init_fingerprint", file=sys.stderr, flush=True)
+    generator = FingerprintGenerator(
         browser="firefox",
         os=("windows", "macos", "linux"),
         device="desktop",
         screen=Screen(min_width=1280, min_height=720),
-    ).generate()
+    )
+    print("SCRAPE_PROGRESS camoufox_generate_fingerprint", file=sys.stderr, flush=True)
+    fp = generator.generate()
     kwargs = {"headless": True, "fingerprint": fp, "i_know_what_im_doing": True}
     proxy = _proxy_from_env()
     if proxy:
         kwargs["proxy"] = proxy
         print(f"[details] using proxy {proxy['server']}", file=sys.stderr)
-    return AsyncCamoufox(**kwargs)
+    print("SCRAPE_PROGRESS camoufox_create_manager", file=sys.stderr, flush=True)
+    manager = AsyncCamoufox(**kwargs)
+    print("SCRAPE_PROGRESS camoufox_start_browser", file=sys.stderr, flush=True)
+    return manager
 
 
 DETAIL_HEADERS = {
@@ -129,7 +136,9 @@ async def camoufox_fetch(urls):
     from browser_slot import guarded_async_browser
 
     async with guarded_async_browser(new_camoufox) as browser:
+        print("SCRAPE_PROGRESS camoufox_open_tab", file=sys.stderr, flush=True)
         page = await browser.new_page()
+        print("SCRAPE_PROGRESS camoufox_tab_ready", file=sys.stderr, flush=True)
         from urllib.parse import urlparse
         try:
             first = urlparse(urls[0])

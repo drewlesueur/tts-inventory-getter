@@ -119,22 +119,29 @@ def new_camoufox():
     Set SCRAPER_PROXY to route through a residential proxy — required when the
     server's datacenter IP is blocked by DataDome (hard 500 / interactive challenge).
     """
+    print("SCRAPE_PROGRESS camoufox_slot_acquired", file=sys.stderr, flush=True)
     from camoufox.async_api import AsyncCamoufox
     from browserforge.fingerprints import FingerprintGenerator, Screen
     # device="desktop" + a desktop-sized screen guarantees the site serves its
     # desktop layout (a mobile fingerprint would yield different selectors → 0 cards).
-    fp = FingerprintGenerator(
+    print("SCRAPE_PROGRESS camoufox_init_fingerprint", file=sys.stderr, flush=True)
+    generator = FingerprintGenerator(
         browser="firefox",
         os=("windows", "macos", "linux"),
         device="desktop",
         screen=Screen(min_width=1280, min_height=720),
-    ).generate()
+    )
+    print("SCRAPE_PROGRESS camoufox_generate_fingerprint", file=sys.stderr, flush=True)
+    fp = generator.generate()
     kwargs = {"headless": True, "fingerprint": fp, "i_know_what_im_doing": True}
     proxy = _proxy_from_env()
     if proxy:
         kwargs["proxy"] = proxy
         print(f"[camoufox] using proxy {proxy['server']}", file=sys.stderr)
-    return AsyncCamoufox(**kwargs)
+    print("SCRAPE_PROGRESS camoufox_create_manager", file=sys.stderr, flush=True)
+    manager = AsyncCamoufox(**kwargs)
+    print("SCRAPE_PROGRESS camoufox_start_browser", file=sys.stderr, flush=True)
+    return manager
 
 
 # ── Strategy 1: curl_cffi (fast, uses existing cookie) ───────────────────────
@@ -342,7 +349,9 @@ async def try_camoufox(url: str):
     try:
         print("SCRAPE_PROGRESS camoufox_launch", file=sys.stderr, flush=True)
         async with guarded_async_browser(new_camoufox) as browser:
+            print("SCRAPE_PROGRESS camoufox_open_tab", file=sys.stderr, flush=True)
             page = await browser.new_page()
+            print("SCRAPE_PROGRESS camoufox_tab_ready", file=sys.stderr, flush=True)
 
             # Warm-up: hit the site root first so DataDome establishes a trusted
             # session, then navigate to the deep page. A cold direct hit to a deep
