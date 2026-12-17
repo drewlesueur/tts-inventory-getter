@@ -43,6 +43,9 @@ func (s SiteConfig) RequiresLiveInventory() bool {
 }
 
 type ListPageConfig struct {
+	// AllowTitleAndURLOnly keeps sparse inventory links for detail fetching.
+	AllowTitleAndURLOnly bool `yaml:"allowTitleAndURLOnly,omitempty" json:"allowTitleAndURLOnly,omitempty"`
+
 	WaitSelectors   []string         `yaml:"waitSelectors" json:"waitSelectors"`
 	CardSelector    string           `yaml:"cardSelector" json:"cardSelector"`
 	TitleSelector   string           `yaml:"titleSelector" json:"titleSelector"`
@@ -68,9 +71,12 @@ type PaginationConfig struct {
 }
 
 type DetailPageConfig struct {
-	ImageSelectors []string `yaml:"imageSelectors" json:"imageSelectors"`
-	VINSelector    string   `yaml:"vinSelector" json:"vinSelector"`
-	StockSelector  string   `yaml:"stockSelector" json:"stockSelector"`
+	MileageSelector string   `yaml:"mileageSelector,omitempty" json:"mileageSelector,omitempty"`
+	UseCarJSONLD    bool     `yaml:"useCarJSONLD,omitempty" json:"useCarJSONLD,omitempty"`
+	PriceSelector   string   `yaml:"priceSelector,omitempty" json:"priceSelector,omitempty"`
+	ImageSelectors  []string `yaml:"imageSelectors" json:"imageSelectors"`
+	VINSelector     string   `yaml:"vinSelector" json:"vinSelector"`
+	StockSelector   string   `yaml:"stockSelector" json:"stockSelector"`
 	// Skip opts a site out of detail fetching, which is otherwise always on.
 	// The selectors above only refine it — the generic label heuristics in
 	// fillCommonVehicleFields recover VIN, stock, mileage and specs without them.

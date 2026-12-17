@@ -111,7 +111,8 @@ func (d DOMExtractor) Extract(_ context.Context, html, pageURL string, site conf
 			item.VIN = validVINCandidate(strings.TrimPrefix(strings.TrimSpace(raw), "vehicle-id-"))
 		}
 		normalized := NormalizeItem(pageURL, item)
-		if !looksLikeUsefulListing(normalized) {
+		linkedTitle := site.ListPage.AllowTitleAndURLOnly && normalized.Title != "" && normalized.URL != ""
+		if !linkedTitle && !looksLikeUsefulListing(normalized) {
 			return
 		}
 		items = append(items, normalized)

@@ -113,6 +113,12 @@ func populateDetailsFromHTML(ctx context.Context, sizeCache *ImageSizeCache, ite
 		}
 	}
 
+	if site.DetailPage.MileageSelector != "" && item.Mileage == "" {
+		item.Mileage = doc.Find(site.DetailPage.MileageSelector).First().Text()
+	}
+	if site.DetailPage.PriceSelector != "" && item.Price == "" {
+		item.Price = doc.Find(site.DetailPage.PriceSelector).First().Text()
+	}
 	if site.DetailPage.VINSelector != "" && item.VIN == "" {
 		item.VIN = doc.Find(site.DetailPage.VINSelector).First().Text()
 	}
@@ -210,6 +216,9 @@ func populateDetailsFromHTML(ctx context.Context, sizeCache *ImageSizeCache, ite
 				}
 			}
 		}
+	}
+	if site.DetailPage.UseCarJSONLD {
+		applyCarJSONLD(&item, doc)
 	}
 	fillCommonVehicleFields(&item, doc, html)
 	return NormalizeItem(item.URL, item), nil
