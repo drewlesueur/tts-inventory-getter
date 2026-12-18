@@ -1,0 +1,17 @@
+name: url::www.saiautosale.com/inventory
+baseUrl: https://www.saiautosale.com/inventory?clearall=1
+listPage:
+    waitSelectors: [.v-card]
+    cardSelector: .v-card
+    titleSelector: .vehicleTitle
+    urlSelector: ".v-card-body a[href*='/vdp/']"
+    vinSelector: .i13r_optVin
+    stockSelector: .i13r_optStock
+    priceSelector: .price-retail-price .price-price
+    mileageSelector: .i13r_optMileage
+    imageSelector: img.v-photo
+    totalSelector: .pager-summary
+    pagination:
+        maxPages: 10
+detailPage:
+    skip: true

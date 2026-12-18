@@ -1,0 +1,12 @@
+name: url::choiceautout.com/listing
+baseUrl: https://choiceautout.com/listing/
+listPage:
+    cardSelector: ".e-loop-item.type-vehicle:has(h1 a[href*='/vehicle/'])"
+    titleSelector: h1 a
+    urlSelector: "h1 a[href*='/vehicle/']"
+    priceSelector: ".elementor-icon-list-item:last-child .elementor-icon-list-text"
+    imageSelector: img
+    pagination:
+        maxPages: 20
+detailPage:
+    skip: false

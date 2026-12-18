@@ -1,0 +1,15 @@
+name: url::www.cactusjacksauto.com/locations/mesa
+baseUrl: https://www.cactusjacksauto.com/inventory/?location=cactus-jacks-auto-mesa
+# Keep Mesa separate from the dealer's other locations.
+listPage:
+    cardSelector: "article:has(a[href*='/cactus-jacks-auto-mesa/'])"
+    titleSelector: "a[href*='/cactus-jacks-auto-mesa/']"
+    urlSelector: "a[href*='/cactus-jacks-auto-mesa/']"
+    priceSelector: p.heading-5
+    mileageSelector: p.note
+    imageSelector: img
+    pagination:
+        nextSelector: "a[data-listing='page']"
+        maxPages: 30
+detailPage:
+    skip: false

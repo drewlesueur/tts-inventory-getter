@@ -110,12 +110,16 @@ func safeRender(ctx context.Context, browser Renderer, sourceURL string) (html s
 }
 
 func cacheKeyForSourceURL(sourceURL string) string {
-	u, err := url.Parse(sourceURL)
+	u, err := url.Parse(config.InventoryListingURL(sourceURL))
 	if err != nil || u.Host == "" {
 		return "url::" + strings.ToLower(strings.TrimSpace(sourceURL))
 	}
 	host := strings.ToLower(u.Hostname())
 	path := strings.Trim(strings.ToLower(u.EscapedPath()), "/")
+	// The Mesa template is location-specific. Other lots share /inventory/.
+	if host == "www.cactusjacksauto.com" && path == "inventory" && u.Query().Get("location") == "cactus-jacks-auto-mesa" {
+		path = "locations/mesa"
+	}
 	if path == "" {
 		path = "_root"
 	}

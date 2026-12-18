@@ -588,3 +588,64 @@ func TestApplyCrawlLimits_UsesDefaultsAndOverrides(t *testing.T) {
 		t.Fatalf("expected maxItems override to apply, got %d", site.ListPage.MaxItems)
 	}
 }
+
+func TestScrapeOncePreviewCacheIsolation(t *testing.T) {
+	list, err := os.ReadFile("../../test/fixtures/inventory_list.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name          string
+		first, second int
+		exact         bool
+	}{
+		{"preview first", 1, 0, false},
+		{"full first on exact URL", 0, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg := config.Config{ServiceKey: "k", RequestBodyLimitMB: 2, RateLimitRPS: 20, RateLimitBurst: 20, DefaultRunTimeoutSec: 10, ScrapeMaxAttempts: 1}
+			svc := scrape.Service{Fetcher: fixtureFetcher{list: string(list)}, Extractors: []scrape.Extractor{scrape.DOMExtractor{}}}
+			router := NewServer(cfg, zap.NewNop(), svc, config.Loader{}, store.NewMemoryResultStore(), testMetrics(), nil, nil, nil).Router()
+			site := config.SiteConfig{}
+			site.ListPage.CardSelector = ".vehicle-card"
+			site.ListPage.TitleSelector = "h2"
+			site.ListPage.StockSelector = ".stock"
+			site.ListPage.URLSelector = "a"
+			site.DetailPage.Skip = true
+			run := func(endpoint string, limit int) string {
+				t.Helper()
+				payload := ScrapeOnceRequest{DealershipID: "dealer", SourceURL: "https://dealer.test/inventory", SiteConfig: &site}
+				want := 2
+				if limit > 0 {
+					payload.Options = &ScrapeOptions{MaxItems: limit}
+					want = limit
+				}
+				body, err := json.Marshal(payload)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := httptest.NewRequest(http.MethodPost, "/v1/scrape/"+endpoint, bytes.NewReader(body))
+				req.Header.Set("X-Service-Key", "k")
+				if tc.exact {
+					req.Header.Set("X-TTS-Exact-Inventory-Page", "1")
+				}
+				w := httptest.NewRecorder()
+				router.ServeHTTP(w, req)
+				var response struct{ Result model.ScrapeResult }
+				if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &response) != nil || response.Result.Status != model.RunStatusSuccess || response.Result.ResultID == "" {
+					t.Fatalf("%s: %d %s", endpoint, w.Code, w.Body.String())
+				}
+				if got := len(response.Result.Items); got != want {
+					t.Fatalf("maxItems=%d returned %d items, want %d", limit, got, want)
+				}
+				return response.Result.ResultID
+			}
+			first := run("once-and-result", tc.first)
+			second := run("once-and-result", tc.second)
+			if first == second || run("once", tc.first) != first || run("once", tc.second) != second {
+				t.Fatal("expected two independent cached results across both endpoints")
+			}
+		})
+	}
+}

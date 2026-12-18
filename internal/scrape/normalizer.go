@@ -251,7 +251,7 @@ func isLikelyVehicleImageURL(raw string) bool {
 		// Dealer eProcess serves vehicle photos from an extension-less key whose
 		// tail is a base64 blob, so no rule above matches them. Their static
 		// assets live on cdn.dealereprocess.*org*, not this host.
-		"cloudflareimages.dealereprocess.com",
+		"cloudflareimages.dealereprocess.com", "cdn.magiloop.com/image/",
 	}
 	for _, p := range positive {
 		if strings.Contains(u, p) {

@@ -158,6 +158,8 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 		}
 		cookies = merged
 	}
+	sourceURL = config.InventoryListingURL(sourceURL)
+	s = s.directListingService(site.Name)
 	firstHTML, renderErr := s.fetchListHTML(ctx, sourceURL, site, opts.BrowserStrategy, cookies)
 	if renderErr != nil {
 		reportProgress(opts, "render_failed", 0)
@@ -184,7 +186,37 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 	allItems := make([]model.InventoryItem, 0)
 	errs := make([]model.StructuredError, 0, len(pageErrs))
 	errs = append(errs, pageErrs...)
+	var expectedGoliathDetails int
 	for _, page := range pages {
+		// These single-page templates have an authoritative inventory index.
+		// Do not also extract the partial set of visible cards.
+		switch site.Name {
+		case mountainAutoSite:
+			items, err := mountainAutoListings(page.html)
+			if err != nil {
+				return RunResult{Errors: []model.StructuredError{{Code: "INVALID_INVENTORY", Message: err.Error()}}}
+			}
+			advertisedTotal = len(items)
+			allItems = append(allItems, limitIndexItems(items, site.ListPage.MaxItems)...)
+			reportItemsProgress(opts, "items_extracted", allItems)
+			continue
+		case usedVWAudiSite:
+			items, failures := extractUsedVWAudi(page.html)
+			allItems = append(allItems, limitIndexItems(items, site.ListPage.MaxItems)...)
+			errs = append(errs, failures...)
+			reportItemsProgress(opts, "items_extracted", allItems)
+			continue
+		case goliathSite:
+			items, err := goliathListings(ctx, s.Fetcher, page.html)
+			if err != nil {
+				return RunResult{Errors: []model.StructuredError{{Code: "INVENTORY_INDEX_FAILED", Message: err.Error()}}}
+			}
+			advertisedTotal = len(items)
+			items = limitIndexItems(items, site.ListPage.MaxItems)
+			expectedGoliathDetails = len(items)
+			allItems = append(allItems, items...)
+			continue
+		}
 		haveStructuredItems := false
 		for _, ex := range s.Extractors {
 			if _, isRegex := ex.(RegexExtractor); isRegex && haveStructuredItems {
@@ -266,7 +298,12 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 		allItems[i] = applyItemAliases(allItems[i], opts.DealershipID, opts.SourceURL)
 	}
 	allItems = Dedupe(allItems)
-	allItems, invalidCount := filterInvalidInventoryItems(allItems)
+	if site.Name == goliathSite {
+		if err := validateGoliathInventory(allItems, expectedGoliathDetails); err != nil {
+			return RunResult{Errors: append(errs, model.StructuredError{Code: "INCOMPLETE_INVENTORY", Message: err.Error()}), AdvertisedTotal: advertisedTotal}
+		}
+	}
+	allItems, invalidCount := filterInvalidInventoryItems(allItems, site.Name)
 	RecordDiagnostic(ctx,model.DiagnosticEvent{Stage:"validation",URL:sourceURL,Count:len(allItems),Message:fmt.Sprintf("accepted=%d; rejected=%d",len(allItems),invalidCount)})
     if invalidCount > 0 {
 		errs = append(errs, model.StructuredError{
@@ -300,7 +337,7 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 // filterInvalidInventoryItems prevents navigation, sorting, and filter controls
 // from becoming inventory. A real row needs an identifier plus at least one
 // independent vehicle signal; a valid VIN alone is sufficiently authoritative.
-func filterInvalidInventoryItems(items []model.InventoryItem) ([]model.InventoryItem, int) {
+func filterInvalidInventoryItems(items []model.InventoryItem, siteName string) ([]model.InventoryItem, int) {
 	out := make([]model.InventoryItem, 0, len(items))
 	invalid := 0
 	for _, it := range items {
@@ -317,6 +354,11 @@ func filterInvalidInventoryItems(items []model.InventoryItem) ([]model.Inventory
 		credible := vin != "" ||
 			(!isMissingStockID(stock) && (hasURL || hasDescriptiveData)) ||
 			(hasURL && hasDescriptiveData)
+		// Failed Choice detail requests leave the WordPress post ID in StockID.
+		// Only a verified VIN can identify a vehicle for this dealer.
+		if siteName == choiceAutoSite && (vin == "" || stock != vin) {
+			credible = false
+		}
 		if !credible {
 			invalid++
 			continue
@@ -393,7 +435,11 @@ func (s Service) fetchDetailsInline(ctx context.Context, allItems []model.Invent
 		go func(i int) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			dctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+			timeout := 25 * time.Second
+			if site.Name == ultimateSite {
+				timeout = ultimateHTTPTimeout
+			}
+			dctx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
 			item, err := s.DetailFetcher.FetchDetails(dctx, allItems[i], site)
 			mu.Lock()
@@ -736,6 +782,14 @@ func countCards(html, selector string) int {
 	return doc.Find(selector).Length()
 }
 
+// Validate the full inventory index before limiting a preview's detail requests.
+func limitIndexItems(items []model.InventoryItem, limit int) []model.InventoryItem {
+	if limit > 0 && limit < len(items) {
+		return items[:limit]
+	}
+	return items
+}
+
 func effectiveMaxItems(configMax, detectedTotal int) int {
 	switch {
 	case configMax > 0 && detectedTotal > 0:
@@ -832,6 +886,43 @@ func parseTotalText(text string) int {
 func extractNextPageURLs(pageURL, html string, site config.SiteConfig) []string {
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(html))
 	if err != nil {
+		return nil
+	}
+	if site.Name == mesaSite {
+		// Locale switchers carry the same page and lot parameters. Only
+		// follow the English Mesa pager, never a translation or another lot.
+		current, err := url.Parse(pageURL)
+		if err != nil {
+			return nil
+		}
+		query := current.Query()
+		query.Set("location", "cactus-jacks-auto-mesa")
+		var pages []string
+		doc.Find("a[data-listing='page'][href]").Each(func(_ int, a *goquery.Selection) {
+			link, err := url.Parse(a.AttrOr("href", ""))
+			if err != nil || link.Path != "/inventory/" || link.Query().Get("location") != "cactus-jacks-auto-mesa" {
+				return
+			}
+			if n := parsePositiveInt(link.Query().Get("page")); n > 1 {
+				query.Set("page", strconv.Itoa(n))
+				pages = append(pages, "https://www.cactusjacksauto.com/inventory/?"+query.Encode())
+			}
+		})
+		return pages
+	}
+	if site.Name == choiceAutoSite {
+		// Elementor emits a next URL even on the final page.
+		anchor := doc.Find(".e-load-more-anchor").First()
+		current := parsePositiveInt(anchor.AttrOr("data-page", ""))
+		last := parsePositiveInt(anchor.AttrOr("data-max-page", ""))
+		if current > 0 && current < last {
+			source, err := url.Parse(pageURL)
+			if err != nil {
+				return nil
+			}
+			next := url.URL{Scheme: "https", Host: "choiceautout.com", Path: fmt.Sprintf("/listing/page/%d/", current+1), RawQuery: source.RawQuery}
+			return []string{next.String()}
+		}
 		return nil
 	}
 	selectors := []string{}
@@ -1544,6 +1635,7 @@ func isTimeoutLikeErr(err error) bool {
 func (s Service) ScrapeOnceRaw(ctx context.Context, sourceURL string, site config.SiteConfig) (result RunResult) {
     ctx, diagnostics := WithDiagnostics(ctx)
     defer func(){result.Diagnostics=diagnostics.Snapshot()}()
+	sourceURL = config.InventoryListingURL(sourceURL)
 	var html string
 	var fetchErr error
 

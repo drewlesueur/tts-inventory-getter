@@ -192,7 +192,7 @@ func (s *Server) handleScrapeOnce(w http.ResponseWriter, r *http.Request) {
 	}
 	diagnosticContext, diagnostics := scrape.WithDiagnostics(r.Context())
     diagnostics.Add(model.DiagnosticEvent{Stage:"request",URL:req.SourceURL,Message:"scrape-once"})
-    cacheKey := scrapeOnceRequestKey(r, req.DealershipID, req.SourceURL)
+	cacheKey := scrapeOnceRequestKey(r, req)
 	_, frankman := scrape.FrankmanInventoryScope(req.SourceURL)
 	site, siteErr := s.resolveSiteConfig(diagnosticContext, req)
 	if !frankman {
@@ -272,7 +272,7 @@ func (s *Server) handleScrapeOnceAndResult(w http.ResponseWriter, r *http.Reques
 	}
 	diagnosticContext, diagnostics := scrape.WithDiagnostics(r.Context())
     diagnostics.Add(model.DiagnosticEvent{Stage:"request",URL:req.SourceURL,Message:"scrape-once"})
-    cacheKey := scrapeOnceRequestKey(r, req.DealershipID, req.SourceURL)
+	cacheKey := scrapeOnceRequestKey(r, req)
 	_, frankman := scrape.FrankmanInventoryScope(req.SourceURL)
 	site, siteErr := s.resolveSiteConfig(diagnosticContext, req)
 	if !frankman {
@@ -1456,13 +1456,26 @@ func scopedIdempotencyKey(rawKey, dealershipID, sourceURL string) string {
 
 const scrapeOnceCacheTTL = 24 * time.Hour
 
-// A previous host-wide fallback can already be stored under the requested
-// URL. Keep two-page previews separate from those legacy results.
-func scrapeOnceRequestKey(r *http.Request, dealer, source string) string {
+func scrapeOnceRequestKey(r *http.Request, req ScrapeOnceRequest) string {
+	key := scrapeOnceCacheKey(req.DealershipID, req.SourceURL)
+	// Keep exact-page requests separate from legacy host-wide results.
 	if r.Header.Get("X-TTS-Exact-Inventory-Page") == "1" {
-		return "scrape-once-exact|" + dealer + "|" + store.NormalizeURLKey(source)
+		key = "scrape-once-exact|" + req.DealershipID + "|" + store.NormalizeURLKey(req.SourceURL)
 	}
-	return scrapeOnceCacheKey(dealer, source)
+
+	// A successful preview must never replace a full scrape or another limit.
+	// Match applyCrawlLimits: a positive option overrides the supplied template.
+	limit := 0
+	if req.SiteConfig != nil {
+		limit = req.SiteConfig.ListPage.MaxItems
+	}
+	if req.Options != nil && req.Options.MaxItems > 0 {
+		limit = req.Options.MaxItems
+	}
+	if limit > 0 {
+		return fmt.Sprintf("scrape-once-preview|%d|%s", limit, key)
+	}
+	return key
 }
 
 func scrapeOnceCacheKey(dealershipID, sourceURL string) string {

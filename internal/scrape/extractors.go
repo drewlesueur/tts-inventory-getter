@@ -59,7 +59,10 @@ func (d DOMExtractor) Extract(_ context.Context, html, pageURL string, site conf
 			return
 		}
 		item.Title = s.Find(site.ListPage.TitleSelector).First().Text()
-		if href := chooseBestCardURL(s, site.ListPage.URLSelector); href != "" {
+		if site.Name == ultimateSite {
+			// A description like "dealer-serviced" is a valid vehicle slug.
+			item.URL = firstAttr(s, site.ListPage.URLSelector, "href")
+		} else if href := chooseBestCardURL(s, site.ListPage.URLSelector); href != "" {
 			item.URL = href
 		}
 		if img := pickCardImage(s, site.ListPage.ImageSelector); img != "" {
@@ -67,13 +70,22 @@ func (d DOMExtractor) Extract(_ context.Context, html, pageURL string, site conf
 			item.Images = []string{img}
 		}
 		item.StockID = s.Find(site.ListPage.StockSelector).First().Text()
+		if site.ListPage.VINSelector != "" {
+			item.VIN = findVINInText(s.Find(site.ListPage.VINSelector).First().Text())
+		}
 		item.Price = s.Find(site.ListPage.PriceSelector).First().Text()
+		if site.Name == ultimateSite && strings.EqualFold(clean(item.Price), "sold") {
+			return
+		}
 		if strings.EqualFold(clean(item.Price), "today's price") || strings.EqualFold(clean(item.Price), "todays price") || !priceAmountRe.MatchString(item.Price) {
 			if p := extractBestPriceText(s.Text()); p != "" {
 				item.Price = p
 			}
 		}
 		item.Mileage = s.Find(site.ListPage.MileageSelector).First().Text()
+		if site.Name == mesaSite {
+			item.Mileage, item.Color, _ = strings.Cut(item.Mileage, "·")
+		}
 		if item.URL == "" {
 			item.URL = firstAttr(s, "meta[itemprop='url']", "content")
 		}
@@ -236,7 +248,12 @@ func firstAttr(s *goquery.Selection, selector, attr string) string {
 	return strings.TrimSpace(v)
 }
 
-func (l LoopHTMLExtractor) Extract(_ context.Context, html, pageURL string, _ config.SiteConfig) ([]model.InventoryItem, []model.StructuredError) {
+func (l LoopHTMLExtractor) Extract(_ context.Context, html, pageURL string, site config.SiteConfig) ([]model.InventoryItem, []model.StructuredError) {
+	// Choice uses Elementor, but its links are /vehicle/, not the
+	// /vehicle-details/ format this extractor expects. DOM handles them.
+	if site.Name == choiceAutoSite {
+		return nil, nil
+	}
 	const marker = `<div data-elementor-type="loop-item"`
 	starts := make([]int, 0, 128)
 	for i := 0; ; {

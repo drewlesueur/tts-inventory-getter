@@ -42,7 +42,33 @@ func (s SiteConfig) RequiresLiveInventory() bool {
 	return s.CarsCommerce != nil && s.CarsCommerce.SkipUnstockedInTransit
 }
 
+// InventoryListingURL maps old assignments to their inventory pages. Leave
+// explicit searches and filters alone, even on the same dealer's website.
+func InventoryListingURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil {
+		return raw
+	}
+	for key := range u.Query() {
+		if !strings.HasPrefix(key, "utm_") {
+			return raw
+		}
+	}
+	switch strings.ToLower(u.Host) + strings.TrimSuffix(u.EscapedPath(), "/") {
+	case "www.saiautosale.com/cars-for-sale":
+		return "https://www.saiautosale.com/inventory?clearall=1"
+	case "www.cactusjacksauto.com/locations/mesa":
+		return "https://www.cactusjacksauto.com/inventory/?location=cactus-jacks-auto-mesa"
+	case "choiceautout.com":
+		return "https://choiceautout.com/listing/"
+	case "www.ultimatepowersportsaz.com":
+		return "https://www.ultimatepowersportsaz.com/?showall=true"
+	}
+	return raw
+}
+
 type ListPageConfig struct {
+	VINSelector     string           `yaml:"vinSelector,omitempty" json:"vinSelector,omitempty"`
 	WaitSelectors   []string         `yaml:"waitSelectors" json:"waitSelectors"`
 	CardSelector    string           `yaml:"cardSelector" json:"cardSelector"`
 	TitleSelector   string           `yaml:"titleSelector" json:"titleSelector"`
