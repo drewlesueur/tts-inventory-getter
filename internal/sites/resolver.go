@@ -116,6 +116,10 @@ func cacheKeyForSourceURL(sourceURL string) string {
 	}
 	host := strings.ToLower(u.Hostname())
 	path := strings.Trim(strings.ToLower(u.EscapedPath()), "/")
+	// The Mesa template is location-specific. Other lots share /inventory/.
+	if host == "www.cactusjacksauto.com" && path == "inventory" && u.Query().Get("location") == "cactus-jacks-auto-mesa" {
+		path = "locations/mesa"
+	}
 	if path == "" {
 		path = "_root"
 	}

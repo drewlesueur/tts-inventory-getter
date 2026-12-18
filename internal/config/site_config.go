@@ -42,11 +42,27 @@ func (s SiteConfig) RequiresLiveInventory() bool {
 	return s.CarsCommerce != nil && s.CarsCommerce.SkipUnstockedInTransit
 }
 
-// InventoryListingURL keeps existing SAI assignments working after the
-// dealer redirected its old listing URL to the homepage.
+// InventoryListingURL maps old assignments to their inventory pages. Leave
+// explicit searches and filters alone, even on the same dealer's website.
 func InventoryListingURL(raw string) string {
-	if strings.TrimSuffix(raw, "/") == "https://www.saiautosale.com/cars-for-sale" {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "https" || u.User != nil {
+		return raw
+	}
+	for key := range u.Query() {
+		if !strings.HasPrefix(key, "utm_") {
+			return raw
+		}
+	}
+	switch strings.ToLower(u.Host) + strings.TrimSuffix(u.EscapedPath(), "/") {
+	case "www.saiautosale.com/cars-for-sale":
 		return "https://www.saiautosale.com/inventory?clearall=1"
+	case "www.cactusjacksauto.com/locations/mesa":
+		return "https://www.cactusjacksauto.com/inventory/?location=cactus-jacks-auto-mesa"
+	case "choiceautout.com":
+		return "https://choiceautout.com/listing/"
+	case "www.ultimatepowersportsaz.com":
+		return "https://www.ultimatepowersportsaz.com/?showall=true"
 	}
 	return raw
 }

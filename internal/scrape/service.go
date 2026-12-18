@@ -159,6 +159,7 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 		cookies = merged
 	}
 	sourceURL = config.InventoryListingURL(sourceURL)
+	s = s.directListingService(site.Name)
 	firstHTML, renderErr := s.fetchListHTML(ctx, sourceURL, site, opts.BrowserStrategy, cookies)
 	if renderErr != nil {
 		reportProgress(opts, "render_failed", 0)
@@ -189,6 +190,18 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 		// These single-page templates have an authoritative inventory index.
 		// Do not also extract the partial set of visible cards.
 		switch site.Name {
+		case mountainAutoSite:
+			items, err := mountainAutoListings(page.html)
+			if err != nil {
+				return RunResult{Errors: []model.StructuredError{{Code: "INVALID_INVENTORY", Message: err.Error()}}}
+			}
+			advertisedTotal = len(items)
+			if limit := site.ListPage.MaxItems; limit > 0 && limit < len(items) {
+				items = items[:limit]
+			}
+			allItems = append(allItems, items...)
+			reportItemsProgress(opts, "items_extracted", allItems)
+			continue
 		case usedVWAudiSite:
 			items, failures := extractUsedVWAudi(page.html)
 			allItems = append(allItems, items...)
@@ -417,7 +430,11 @@ func (s Service) fetchDetailsInline(ctx context.Context, allItems []model.Invent
 		go func(i int) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			dctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+			timeout := 25 * time.Second
+			if site.Name == ultimateSite {
+				timeout = ultimateHTTPTimeout
+			}
+			dctx, cancel := context.WithTimeout(ctx, timeout)
 			defer cancel()
 			item, err := s.DetailFetcher.FetchDetails(dctx, allItems[i], site)
 			mu.Lock()
@@ -856,6 +873,31 @@ func parseTotalText(text string) int {
 func extractNextPageURLs(pageURL, html string, site config.SiteConfig) []string {
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(html))
 	if err != nil {
+		return nil
+	}
+	if site.Name == mesaSite {
+		// Locale switchers carry the same page and lot parameters. Only
+		// follow the English Mesa pager, never a translation or another lot.
+		var pages []string
+		doc.Find("a[data-listing='page'][href]").Each(func(_ int, a *goquery.Selection) {
+			link, err := url.Parse(a.AttrOr("href", ""))
+			if err != nil || link.Path != "/inventory/" || link.Query().Get("location") != "cactus-jacks-auto-mesa" {
+				return
+			}
+			if n := parsePositiveInt(link.Query().Get("page")); n > 1 {
+				pages = append(pages, fmt.Sprintf("https://www.cactusjacksauto.com/inventory/?location=cactus-jacks-auto-mesa&page=%d", n))
+			}
+		})
+		return pages
+	}
+	if site.Name == choiceAutoSite {
+		// Elementor emits a next URL even on the final page.
+		anchor := doc.Find(".e-load-more-anchor").First()
+		current := parsePositiveInt(anchor.AttrOr("data-page", ""))
+		last := parsePositiveInt(anchor.AttrOr("data-max-page", ""))
+		if current > 0 && current < last {
+			return []string{fmt.Sprintf("https://choiceautout.com/listing/page/%d/", current+1)}
+		}
 		return nil
 	}
 	selectors := []string{}

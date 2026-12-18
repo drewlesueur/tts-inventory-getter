@@ -2,6 +2,7 @@ package scrape
 
 import (
 	"context"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
@@ -42,6 +43,34 @@ func populateDetailsFromHTML(ctx context.Context, sizeCache *ImageSizeCache, ite
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(html))
 	if err != nil {
 		return item, err
+	}
+	// These dealers publish the vehicle identity in a specific block. The
+	// general text scan can pick up unrelated links and footer text.
+	switch site.Name {
+	case mesaSite:
+		summary := doc.Find("p:contains('Stock #'):contains('VIN')").First().Text()
+		item.VIN = findVINInText(summary)
+		item.StockID = findStockIDInText(summary)
+	case choiceAutoSite:
+		// Numeric post slugs are WordPress IDs, not dealer stock numbers.
+		item.StockID, item.Stock = "", ""
+		doc.Find(".elementor-icon-list-text").Each(func(_ int, field *goquery.Selection) {
+			text := clean(field.Text())
+			if strings.HasPrefix(text, "VIN ") {
+				item.VIN = findVINInText(text)
+			}
+			if miles, ok := strings.CutPrefix(text, "Miles "); ok {
+				item.Mileage = miles
+			}
+		})
+	case ultimateSite:
+		item.Mileage = doc.Find(".gx-vdp__fact dt:contains('Mileage') + dd").First().Text()
+	}
+	if site.Name == mesaSite || site.Name == choiceAutoSite {
+		if item.VIN == "" {
+			return item, fmt.Errorf("vehicle VIN missing from %s", item.URL)
+		}
+		return NormalizeItem(item.URL, item), nil
 	}
 	// Every stock sweep below is guarded by "StockID == ''", but NormalizeItem
 	// has already synthesized the listing id out of the URL for cards that

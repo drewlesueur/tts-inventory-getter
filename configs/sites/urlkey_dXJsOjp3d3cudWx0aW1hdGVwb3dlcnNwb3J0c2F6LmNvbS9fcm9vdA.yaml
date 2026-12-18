@@ -1,34 +1,14 @@
 name: url::www.ultimatepowersportsaz.com/_root
-baseUrl: https://www.ultimatepowersportsaz.com/?utm_source=google&utm_medium=organic&utm_campaign=gbp
+baseUrl: https://www.ultimatepowersportsaz.com/?showall=true
 listPage:
-    waitSelectors: []
-    cardSelector: li
-    titleSelector: h2, h3
-    urlSelector: a
-    stockSelector: '[data-stock], [data-stock-no], [itemprop=''sku''], [class*=''stock''], [id*=''stock'']'
-    priceSelector: .price, [class*='price']
-    mileageSelector: .mileage, [class*='mileage']
-    imageSelector: img
-    totalSelector: ""
+    cardSelector: article.gx-vehicle-card
+    titleSelector: .gx-vehicle-card__title
+    urlSelector: ".gx-vehicle-card__title a[href^='/vehicle/']"
+    stockSelector: ".gx-vehicle-card__spec[title='Stock'] .gx-vehicle-card__spec-value"
+    priceSelector: .gx-vehicle-card__price .gt-now-price
+    imageSelector: img.gx-vehicle-card__image
     pagination:
-        type: ""
-        nextSelector: ""
-        loadMoreSelector: ""
-        maxPages: 0
-        infiniteScroll: false
-        scrollMaxAttempts: 0
-        clickMaxAttempts: 0
+        maxPages: 1
 detailPage:
-    imageSelectors:
-        - .gallery img
-        - img[data-src]
-        - img[src*='vehicle']
-    vinSelector: ""
-    stockSelector: ""
-regex:
-    stock:
-        - (?i)stock\s*#?[:\-]?\s*([a-z0-9\-]+)
-    vin:
-        - \b([A-HJ-NPR-Z0-9]{17})\b
-discovery:
-    discoveredAt: "2026-11-21T21:12:24Z"
+    vinSelector: ".gx-vdp__fact dt:contains('VIN') + dd"
+    stockSelector: ".gx-vdp__fact dt:contains('Stock') + dd"

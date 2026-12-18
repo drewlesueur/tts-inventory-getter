@@ -1,34 +1,16 @@
 name: url::atlantausedcarsinc.com/inventory
 baseUrl: https://atlantausedcarsinc.com/inventory?clearall=1
 listPage:
-    waitSelectors: []
-    cardSelector: li
-    titleSelector: h2, h3
-    urlSelector: a
-    stockSelector: '[data-stock], [data-stock-no], [itemprop=''sku''], [class*=''stock''], [id*=''stock'']'
-    priceSelector: .price, [class*='price']
-    mileageSelector: .mileage, [class*='mileage']
-    imageSelector: img
-    totalSelector: ""
+    cardSelector: .i08r-invMainCell
+    titleSelector: .i08r_vehicleTitle
+    urlSelector: "a[href*='/vdp/']"
+    stockSelector: .i08r_optStock
+    vinSelector: .i08r_optVin
+    priceSelector: .i08r_priceWrap .price-2
+    mileageSelector: .i08r_optMileage
+    imageSelector: img.i08r_mainImg
+    totalSelector: .pager-summary
     pagination:
-        type: ""
-        nextSelector: ""
-        loadMoreSelector: ""
-        maxPages: 0
-        infiniteScroll: false
-        scrollMaxAttempts: 0
-        clickMaxAttempts: 0
+        maxPages: 30
 detailPage:
-    imageSelectors:
-        - .gallery img
-        - img[data-src]
-        - img[src*='vehicle']
-    vinSelector: ""
-    stockSelector: ""
-regex:
-    stock:
-        - (?i)stock\s*#?[:\-]?\s*([a-z0-9\-]+)
-    vin:
-        - \b([A-HJ-NPR-Z0-9]{17})\b
-discovery:
-    discoveredAt: "2026-10-20T04:53:07Z"
+    skip: true
