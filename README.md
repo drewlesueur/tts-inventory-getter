@@ -37,9 +37,143 @@ Use `https://inventory.demoesign.com` for Getter. The existing `cmd/image-proxy`
 
 No database or certificate-cache migration is required. The HTTP endpoint is not a redirect target for old clients. Update non-bundled clients before cutover so their first request is already encrypted.
 
-### Existing production host (tmux)
+### Deploy Inventory Getter on production (tmux)
 
-Keep the checkout at the existing database root. Save the absolute path of the working venv's Python executable in `data/production-python` (one line) or export `PYTHON_BIN`. The server uses the existing `.env`, `data/scraper_results.db`, repo scripts and `configs/sites`. Compare the configurations to the live set before switching. Preserve the old launchers and release for rollback. Both commands build offline with the installed Go toolchain. Run each with `--build-only` before stopping its predecessor. In separate tmux windows run `./start-https-proxy.sh` and `./start-production.sh`. Logs append to `data/https-proxy.log` and `data/production.log`. The original image launcher delegates to the shared proxy. Check both HTTPS hosts and the loopback listener after cutover.
+SSH to `root@54.244.74.98` (`inventory.demoesign.com`). The API runs from
+`/root/tts-inventory-getter` in the dedicated tmux session **`inventory-getter`**,
+window **`server`**, on `127.0.0.1:8080`. Keep these names across releases.
+Use Git to identify the revision. The HTTPS proxy runs separately on ports
+80 and 443. Leave it running during API deployments.
+
+#### Inspect the running service
+
+```bash
+ssh root@54.244.74.98
+cd /root/tts-inventory-getter
+tmux list-panes -t inventory-getter:server -F '#{pane_pid} #{pane_current_command} #{pane_current_path}'
+ss -ltnp 'sport = :8080'
+curl -fsS http://127.0.0.1:8080/healthz
+tail -n 50 data/production.log
+```
+
+To attach read-only, run `tmux attach-session -r -t inventory-getter`.
+Detach with **Ctrl-b**, then **d**. The launcher redirects output to
+`data/production.log`, so a quiet pane is normal.
+
+#### Prepare the release
+
+Run the following blocks in the same Bash shell on the host. Stop on any
+error. Confirm the checkout is on `main` with no tracked edits. If recovering
+from a detached rollback, switch back to `main` after reviewing the changes.
+Keep the existing `.env`, SQLite database, scripts and Python environment.
+`data/production-python` should contain the absolute path to the working
+Python executable on one line. The launcher also accepts `PYTHON_BIN` when
+that file is absent.
+
+```bash
+git status --short --branch
+git fetch origin main
+release=$(git rev-parse FETCH_HEAD)
+git log --oneline HEAD.."$release"
+git diff --name-status HEAD "$release" -- configs/sites scripts start-production.sh
+comm -12 <(git ls-files --others --exclude-standard configs/sites | sort) \
+         <(git ls-tree -r --name-only "$release" configs/sites | sort)
+```
+
+Check that `release` is the intended merge from `origin/main`. The last command lists untracked
+dealer templates that the release will start tracking. Back up the running
+binary and live templates before changing the checkout.
+
+```bash
+umask 077
+backup=$(mktemp -d "$PWD/data/release-XXXXXXXX")
+echo "Rollback directory $backup"
+git rev-parse HEAD > "$backup/revision"
+pid=$(tmux display-message -p -t inventory-getter:server '#{pane_pid}')
+test "$(readlink "/proc/$pid/exe")" = "$PWD/bin/inventory-server"
+cp -p "/proc/$pid/exe" "$backup/inventory-server"
+cp -a configs/sites "$backup/sites"
+```
+
+For each collision, compare the live file with the incoming template.
+For example, the Mesa template in release `9c40f16` replaces a discovered
+location page with the Mesa inventory listing. Run this example only if the
+path appeared above. A diff exit code of 1 means the files differ.
+
+```bash
+file=configs/sites/urlkey_dXJsOjp3d3cuY2FjdHVzamFja3NhdXRvLmNvbS9sb2NhdGlvbnMvbWVzYQ.yaml
+git show "$release:$file" | diff -u "$file" -
+```
+
+If the incoming version should take over, move just that file aside with
+`mv "$file" "$backup/"`. Preserve unrelated discovered templates. If the
+live version contains required changes, reconcile those before proceeding.
+
+#### Build and restart the API
+
+Choose a quiet period between scheduled runs. The running process can read
+scripts and templates from the checkout during the update. Fast-forward to
+the reviewed commit and build offline before stopping the old process.
+If the build fails, restore the checkout and any moved files as described
+below while leaving the old process running.
+
+```bash
+git merge --ff-only "$release" && test "$(git rev-parse HEAD)" = "$release" &&
+  ./start-production.sh --build-only
+```
+
+Confirm the listener on port 8080 still has the recorded PID. Send SIGTERM
+to that process for graceful shutdown. The launcher uses `exec`, so the
+single-pane session normally exits with the server.
+
+```bash
+printf 'Expected server PID %s\n' "$pid"
+ss -ltnp 'sport = :8080'
+test "$(tmux display-message -p -t inventory-getter:server '#{pane_pid}')" = "$pid" &&
+  ss -ltnp 'sport = :8080' | grep -F "pid=$pid," &&
+  kill -TERM "$pid"
+```
+
+Wait until `tmux ls` shows the session is gone and port 8080 is free. Start
+one instance from the repository root. The launcher rebuilds with the Go
+cache and starts the server. Allow a brief interruption during restart.
+
+```bash
+tmux new-session -d -s inventory-getter -n server -c "$PWD" 'exec ./start-production.sh'
+tail -n 50 data/production.log
+curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/healthz
+curl -fsS https://inventory.demoesign.com/healthz
+```
+
+Repeat the pane and listener checks. Verify an authenticated inventory
+preview for an affected dealer and compare its VINs and count with the site.
+Check the next scheduled run for import errors. A health check alone only
+confirms that the API responds.
+
+#### Roll back
+
+If the new server is running, repeat the PID and listener checks with its
+**new** PID and gracefully stop only that process. Use the recorded
+`backup` directory. Check for tracked edits before switching revisions.
+
+```bash
+git status --short --branch
+git switch --detach "$(cat "$backup/revision")"
+```
+
+Restore only templates moved aside during this release. For the Mesa
+example, run `cp -an "$backup/$(basename "$file")" configs/sites/` and check
+that the restored file matches the backup. The complete pre-release copy is in `$backup/sites/`.
+Leave the live database, secrets and certificates in place. If the old
+process is still running after a failed build, leave it up. Otherwise repeat
+the build, tmux start and verification steps at the restored revision.
+The saved `$backup/inventory-server` is the previous executable for recovery
+if rebuilding is unavailable. The launcher normally rebuilds before starting.
+
+For a separate proxy release, use `./start-https-proxy.sh --build-only` before
+restarting the existing proxy with `./start-https-proxy.sh`. Preserve
+`data/image-proxy-certs`, inspect `data/https-proxy.log` and verify both
+HTTPS hostnames. The original image launcher delegates to this proxy.
 
 ### Incredible Auto Sales image proxy
 
