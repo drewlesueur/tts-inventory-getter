@@ -12,7 +12,7 @@ import (
 func TestRunLogFetcherProgress(t *testing.T) {
 	core, logs := observer.New(zap.InfoLevel)
 	const source = "https://user:password@example.test/inventory/new?page=8&token=secret"
-	ctx, stop := WithRunLog(context.Background(), zap.New(core), "run-1", source)
+	ctx, stop := WithRunLog(context.Background(), zap.New(core), "run-1")
 	defer stop()
 	writer := fetchProgressWriter{ctx: ctx, page: listingPage(source)}
 	for _, part := range []string{
@@ -43,7 +43,7 @@ func TestRunLogFetcherProgress(t *testing.T) {
 	for _, entry := range entries {
 		fields := entry.ContextMap()
 		if fields["stage"] != "camoufox_navigate" || fields["page"] != int64(8) ||
-			fields["resultId"] != "run-1" || fields["source"] != "https://example.test/inventory/new" {
+			fields["resultId"] != "run-1" || fields["source"] != nil {
 			t.Fatalf("unexpected log fields: %v", fields)
 		}
 	}

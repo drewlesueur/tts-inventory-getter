@@ -162,9 +162,14 @@ func main() {
 		}
 	}
 
+	listener, err := net.Listen("tcp", httpServer.Addr)
+	if err != nil {
+		logger.Fatal("server listen failed", zap.String("address", httpServer.Addr), zap.Error(err))
+	}
+	logger.Info("server listening, waiting for requests. Start a scrape with POST /v1/scrape/run",
+		zap.String("address", listener.Addr().String()), zap.Bool("hmacRequired", cfg.EnableHMAC))
 	go func() {
-		logger.Info("server starting", zap.String("port", cfg.Port))
-		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := httpServer.Serve(listener); err != nil && err != http.ErrServerClosed {
 			logger.Fatal("server exited unexpectedly", zap.Error(err))
 		}
 	}()

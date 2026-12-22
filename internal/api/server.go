@@ -99,7 +99,7 @@ func (s *Server) Router() http.Handler {
 	protected = chain(protected, bodyLimit(s.cfg.RequestBodyLimitMB<<20), rateLimit(s.cfg.RateLimitRPS, s.cfg.RateLimitBurst))
 
 	mux.Handle("/v1/", protected)
-	return mux
+	return s.logScrapeRequests(mux)
 }
 
 func (s *Server) handleTapToSignUpsert(w http.ResponseWriter, r *http.Request) {
@@ -796,6 +796,11 @@ func tailOf(s string, n int) string {
 }
 
 func (s *Server) handleScrapeRun(w http.ResponseWriter, r *http.Request) {
+	resultID, _ := r.Context().Value(scrapeRequestID{}).(string)
+	if resultID == "" {
+		resultID = uuid.NewString()
+	}
+	scrape.LogRunStep(r.Context(), "read_request_body")
 	var req ScrapeRunRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeJSON(w, http.StatusBadRequest, model.ErrorResponse("INVALID_REQUEST", err.Error()))
@@ -809,10 +814,7 @@ func (s *Server) handleScrapeRun(w http.ResponseWriter, r *http.Request) {
     diagnosticContext, diagnostics := scrape.WithDiagnostics(r.Context())
     diagnostics.Add(model.DiagnosticEvent{Stage:"request",URL:req.URL,Message:"synchronous scrape"})
 
-    runActivity := model.ScrapeResult{ResultID:uuid.NewString(), DealershipID: req.DealershipID, SourceURL: req.URL, Status: model.RunStatusFailed, StartedAt: time.Now().UTC(), FailureReason: "Scrape did not complete"}
-	diagnosticContext, stopLog := scrape.WithRunLog(diagnosticContext, s.logger, runActivity.ResultID, req.URL)
-	defer stopLog()
-	scrape.LogRunStep(diagnosticContext, "request")
+    runActivity := model.ScrapeResult{ResultID:resultID, DealershipID: req.DealershipID, SourceURL: req.URL, Status: model.RunStatusFailed, StartedAt: time.Now().UTC(), FailureReason: "Scrape did not complete"}
     defer func() {
 		scrape.LogRunStep(diagnosticContext, "save_result", zap.Int("items", runActivity.SuccessItems))
         runActivity.FailureReason=scrape.DiagnosticText(runActivity.FailureReason)
@@ -833,7 +835,7 @@ func (s *Server) handleScrapeRun(w http.ResponseWriter, r *http.Request) {
 	// bot-protected on this host) are served from the synced cache.
 	_, frankman := scrape.FrankmanInventoryScope(req.URL)
 	forceLive := frankman || (req.Options != nil && req.Options.ForceLive != nil && *req.Options.ForceLive)
-	scrape.LogRunStep(diagnosticContext, "cache_routing", zap.Bool("forceLive", forceLive))
+	scrape.LogRunStep(diagnosticContext, "cache_routing", zap.String("source", scrape.DiagnosticURL(req.URL)), zap.Bool("forceLive", forceLive))
 	template, _ := s.sites.LoadByName(sites.CacheKeyForSourceURL(req.URL))
 	if !forceLive && template.RequiresLiveInventory() && s.isCacheOnly(req.URL) {
 		err := fmt.Errorf("Cache-only configuration prevents a fresh inventory pull and current in-transit counts")
