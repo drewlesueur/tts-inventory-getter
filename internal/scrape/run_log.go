@@ -25,11 +25,11 @@ type runLog struct {
 
 // WithRunLog reports synchronous requests while the HTTP response is pending.
 // The last stage is repeated during long waits, even inside a blocking fetch.
-func WithRunLog(ctx context.Context, logger *zap.Logger, id string) (context.Context, func()) {
+func WithRunLog(ctx context.Context, logger *zap.Logger, id, source string) (context.Context, func()) {
 	if logger == nil || !logger.Core().Enabled(zap.InfoLevel) {
 		return ctx, func() {}
 	}
-	log := &runLog{logger: logger.With(zap.String("resultId", id)), started: time.Now()}
+	log := &runLog{logger: logger.With(zap.String("resultId", id), zap.String("source", DiagnosticURL(source))), started: time.Now()}
 	stop := func() {
 		log.mu.Lock()
 		defer log.mu.Unlock()
