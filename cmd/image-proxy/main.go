@@ -21,17 +21,18 @@ import (
 )
 
 const (
-	imageHost         = "images.incredibleautosalesbountiful.com"
-	pathPrefix        = "/carsforsale-images/"
-	homeNetPathPrefix = "/homenet-images/"
-	homeNetImageHost  = "content.homenetiol.com"
+	imageHost           = "images.incredibleautosalesbountiful.com"
+	clearfieldImageHost = "images.incredibleautosalesclearfield.com"
+	pathPrefix          = "/carsforsale-images/"
+	homeNetPathPrefix   = "/homenet-images/"
+	homeNetImageHost    = "content.homenetiol.com"
 )
 
 var cdnName = regexp.MustCompile(`^cdn[0-9]{1,60}$`)
 
 func main() {
 	addr := flag.String("listen", ":443", "HTTPS listen address")
-	cert := flag.String("tls-cert", "", "PEM certificate chain for "+imageHost+" and "+inventoryHost)
+	cert := flag.String("tls-cert", "", "PEM certificate chain for "+imageHost+", "+clearfieldImageHost+" and "+inventoryHost)
 	key := flag.String("tls-key", "", "PEM private key for the certificate")
 	cacheDir := flag.String("cert-cache", "data/image-proxy-certs", "persistent directory for automatic TLS certificates")
 	challengeAddr := flag.String("acme-http-listen", ":80", "HTTP-01 challenge listen address, empty to use only TLS-ALPN-01")
@@ -54,7 +55,7 @@ func main() {
 		manager := &autocert.Manager{
 			Cache:      autocert.DirCache(*cacheDir),
 			Prompt:     autocert.AcceptTOS,
-			HostPolicy: autocert.HostWhitelist(imageHost, inventoryHost),
+			HostPolicy: autocert.HostWhitelist(imageHost, clearfieldImageHost, inventoryHost),
 		}
 		server.TLSConfig = manager.TLSConfig()
 		if *challengeAddr != "" {
@@ -103,7 +104,7 @@ func imageHandler(transport http.RoundTripper) http.Handler {
 		path := r.URL.EscapedPath()
 		carsForSalePath, carsForSale := strings.CutPrefix(path, pathPrefix)
 		imagePath, homeNet := strings.CutPrefix(path, homeNetPathPrefix)
-		if !strings.EqualFold(host, imageHost) || (!carsForSale && !homeNet) {
+		if (!strings.EqualFold(host, imageHost) && !strings.EqualFold(host, clearfieldImageHost)) || (!carsForSale && !homeNet) {
 			http.NotFound(w, r)
 			return
 		}

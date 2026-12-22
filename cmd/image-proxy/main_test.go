@@ -30,6 +30,8 @@ func TestImageProxy(t *testing.T) {
 		wantStatus     int
 		wantImage      bool
 	}{
+		{"Clearfield", http.MethodGet, "https://" + clearfieldImageHost + pathPrefix + "cdn05/" + image, http.StatusOK, http.StatusOK, true},
+		{"Clearfield API isolation", http.MethodGet, "https://" + clearfieldImageHost + "/v1/scrape/once", 0, http.StatusNotFound, false},
 		{"get", http.MethodGet, requestURL, http.StatusOK, http.StatusOK, true},
 		{"head", http.MethodHead, requestURL, http.StatusOK, http.StatusOK, false},
 		{"missing image", http.MethodGet, requestURL, http.StatusNotFound, http.StatusNotFound, false},
@@ -153,9 +155,13 @@ func TestImageProxyForwardsPathAndValidators(t *testing.T) {
 func TestHomeNetImageProxyForwardsToFixedHost(t *testing.T) {
 	const pathAndQuery = "/other.example/0x0/photo%20one%2fside.jpg?size=large&tag=a%2Bb"
 	const jpeg = "\xff\xd8\xff\xe0jpeg bytes"
-	for _, method := range []string{http.MethodGet, http.MethodHead} {
-		t.Run(method, func(t *testing.T) {
-			request := httptest.NewRequest(method, "https://"+imageHost+"/homenet-images"+pathAndQuery, nil)
+	for _, tc := range []struct{ host, method string }{
+		{imageHost, http.MethodGet}, {imageHost, http.MethodHead},
+		{clearfieldImageHost, http.MethodGet}, {clearfieldImageHost, http.MethodHead},
+	} {
+		t.Run(tc.host+"/"+tc.method, func(t *testing.T) {
+			method := tc.method
+			request := httptest.NewRequest(method, "https://"+tc.host+"/homenet-images"+pathAndQuery, nil)
 			response := httptest.NewRecorder()
 			imageHandler(roundTripFunc(func(r *http.Request) (*http.Response, error) {
 				if r.Method != method || r.URL.String() != "https://content.homenetiol.com"+pathAndQuery {

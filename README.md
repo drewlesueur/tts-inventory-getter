@@ -29,9 +29,9 @@ NHTSA VIN lookups and PDF reports use the same authenticated service: see [NHTSA
 
 ### Hosted HTTPS (DevTracker #15122)
 
-Use `https://inventory.demoesign.com` for Getter. The existing `cmd/image-proxy` process serves both hostnames on ports 443 and 80 through `golang.org/x/crypto/acme/autocert`. It sends only the inventory hostname's `/healthz` and `/v1/` requests to `127.0.0.1:8080`. The API checks the private service key. Metrics stay local. If supplying manual certificates instead of autocert, include both hostnames.
+Use `https://inventory.demoesign.com` for Getter. The existing `cmd/image-proxy` process serves all three hostnames on ports 443 and 80 through `golang.org/x/crypto/acme/autocert`. It sends only the inventory hostname's `/healthz` and `/v1/` requests to `127.0.0.1:8080`. The API checks the private service key. Metrics stay local. If supplying manual certificates instead of autocert, include all three hostnames.
 
-1. Point both names at this host. Keep the existing writable `data/image-proxy-certs` directory across restarts. Restart the **existing** proxy from the repository root with `./start-https-proxy.sh` or a binary built from that package. Keep ports 80 and 443 accessible. Verify the certificate and `curl --fail https://inventory.demoesign.com/healthz` with normal certificate checking. Check an existing image URL as well.
+1. Point all three names at this host. Keep the existing writable `data/image-proxy-certs` directory across restarts. Restart the **existing** proxy from the repository root with `./start-https-proxy.sh` or a binary built from that package. Keep ports 80 and 443 accessible. Verify the certificate and `curl --fail https://inventory.demoesign.com/healthz` with normal certificate checking. Check a photo on each dealership hostname as well.
 2. Coordinate the cutover with TapToSign and worker operators. Replace any previously exposed service key with a private value shared by Getter (`SERVICE_KEY`), TapToSign (`SCRAPE_SERVICE_KEY`) and authorized workers. The public proxy rejects the example key. Set `SCRAPE_SERVICE_BASE_URL` and worker `CLOUD_URL` to `https://inventory.demoesign.com`. Set `INVENTORY_API_BASE_URL` to the HTTPS TapToSign origin for scheduled callbacks. Check any external NHTSA clients and monitoring before retiring direct HTTP access.
 3. Run Getter locally on port 8080. Source deployments default to `LISTEN_HOST=127.0.0.1`. Compose publishes only to host loopback. The proxy runs on the host separately from Compose. Restrict external port 8080 at the firewall. Confirm an authenticated preview, download, local upload and scheduled import against the intended dealership. If rollback is needed, keep the TLS proxy and private key in place and roll back the API and client releases together.
 
@@ -178,10 +178,12 @@ HTTPS hostnames. The original image launcher delegates to this proxy.
 ### Incredible Auto Sales image proxy
 
 The standalone `cmd/image-proxy` serves HTTPS on
-`images.incredibleautosalesbountiful.com`. To generate a proxy URL for a photo
+`images.incredibleautosalesbountiful.com` and
+`images.incredibleautosalesclearfield.com`. To generate a proxy URL for a photo
 from the `ImageList` column of `Incredible_Auto_Sales.csv`, replace the
 `https://content.homenetiol.com/` prefix with
-`https://images.incredibleautosalesbountiful.com/homenet-images/`. Keep the
+`https://images.incredibleautosalesbountiful.com/homenet-images/` for Bountiful or
+`https://images.incredibleautosalesclearfield.com/homenet-images/` for Clearfield. Keep the
 escaped path and query string. The existing `/carsforsale-images/<cdn>/`
 route serves CarsForSale photos. TapToSign downloads and parses the FTP feed.
 Its importer must build these proxy URLs for the photo fields it publishes.

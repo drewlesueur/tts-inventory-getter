@@ -11,7 +11,7 @@ import (
 
 const inventoryHost = "inventory.demoesign.com"
 
-// The two names share one public listener and autocert cache. Only the
+// The image and inventory hosts share one public listener and autocert cache. Only the
 // inventory host can reach the local Getter API. Keep metrics local.
 func publicHandler(images http.Handler) http.Handler {
     upstream := &url.URL{Scheme: "http", Host: "127.0.0.1:8080"}
