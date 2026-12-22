@@ -1,28 +1,27 @@
 name: url::www.autosensenh.com/used-cars-in-chichester-nh
 baseUrl: https://www.autosensenh.com/used-cars-in-chichester-nh
+liveOnCacheMiss: true
 listPage:
-    waitSelectors: []
-    cardSelector: .inventory-item, article, li
-    titleSelector: h2, h3
-    urlSelector: a
-    stockSelector: '[data-stock], [data-stock-no], [itemprop=''sku''], [class*=''stock''], [id*=''stock'']'
-    priceSelector: .price, [class*='price']
-    mileageSelector: .mileage, [class*='mileage']
-    imageSelector: img
+    waitSelectors:
+        - '[data-cy=''vehicle-card'']'
+    cardSelector: '[data-cy=''vehicle-card'']'
+    titleSelector: h2
+    urlSelector: a[href*='/inventory/']
+    stockSelector: .srp-stocknum
+    priceSelector: .label-price
+    mileageSelector: .srp-miles .ms-auto
+    imageSelector: img.img-srp
     totalSelector: ""
     pagination:
         type: ""
         nextSelector: ""
         loadMoreSelector: ""
-        maxPages: 0
+        maxPages: 20
         infiniteScroll: false
         scrollMaxAttempts: 0
         clickMaxAttempts: 0
 detailPage:
-    imageSelectors:
-        - .gallery img
-        - img[data-src]
-        - img[src*='vehicle']
+    imageSelectors: []
     vinSelector: ""
     stockSelector: ""
 regex:

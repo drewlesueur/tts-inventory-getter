@@ -518,3 +518,46 @@ func TestTwoPagePreviewRequiresExactCache(t *testing.T) {
 		if w.Code != tc.status || (tc.status == 200) != strings.Contains(w.Body.String(),"FIRST") { t.Fatalf("%+v: %d %s",tc,w.Code,w.Body) }
 	}
 }
+
+type autoSenseFetcher struct{}
+
+func (autoSenseFetcher) Fetch(_ context.Context, _ string) (string, error) {
+	return `<div data-cy="vehicle-card">
+		<a href="/inventory/used-2017-audi-q7"><h2>2017 Audi Q7</h2></a>
+		<span class="srp-stocknum">Stock # <!-- -->N1587</span>
+		<span class="label-price">$13,250</span>
+		<img class="img-srp" src="https://static.overfuel.com/photos/test.webp">
+	</div>`, nil
+}
+
+func TestAutoSenseProtectedCacheMiss(t *testing.T) {
+	const old = "https://www.autosensenh.com/search/used-chichester-nh/"
+	const current = "https://www.autosensenh.com/used-cars-in-chichester-nh"
+	for _, source := range []string{current, old} {
+		t.Run(source, func(t *testing.T) {
+			st := store.NewMemoryResultStore()
+			if err := st.FlagProtectedURL(context.Background(), store.ProtectedURL{SourceURL: old}); err != nil {
+				t.Fatal(err)
+			}
+			loader := config.NewLoader(filepath.Join("..", "..", "configs", "sites"))
+			svc := scrape.Service{Fetcher: autoSenseFetcher{}, Extractors: []scrape.Extractor{scrape.DOMExtractor{}}, Concurrency: 1, Logger: zap.NewNop()}
+			server := NewServer(config.Config{DefaultRunTimeoutSec: 10}, zap.NewNop(), svc, loader, st, testMetrics(), nil, nil, nil)
+			body, _ := json.Marshal(ScrapeOnceRequest{DealershipID: "dealer", SourceURL: source})
+			request := func() *httptest.ResponseRecorder {
+				r := httptest.NewRequest(http.MethodPost, "/v1/scrape/once-and-result", bytes.NewReader(body))
+				r.Header.Set("X-TTS-Exact-Inventory-Page", "1")
+				w := httptest.NewRecorder()
+				server.handleScrapeOnceAndResult(w, r)
+				return w
+			}
+			server.cfg.CacheOnlyURLs = []string{source}
+			if w := request(); w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), "CACHE_NOT_FOUND") {
+				t.Fatalf("static cache-only: %d %s", w.Code, w.Body)
+			}
+			server.cfg.CacheOnlyURLs = nil
+			if w := request(); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "N1587") {
+				t.Fatalf("dynamic cache miss: %d %s", w.Code, w.Body)
+			}
+		})
+	}
+}

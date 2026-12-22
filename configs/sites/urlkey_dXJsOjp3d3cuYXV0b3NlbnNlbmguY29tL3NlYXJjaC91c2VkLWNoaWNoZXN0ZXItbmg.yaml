@@ -19,6 +19,7 @@ name: url::www.autosensenh.com/search/used-chichester-nh
 # feed), so stockSelector is safe here — mapping a blank one would give every
 # vehicle the same id and dedupeKey would collapse the page to one item.
 baseUrl: https://www.autosensenh.com/search/used-chichester-nh/
+liveOnCacheMiss: true
 listPage:
     waitSelectors:
         - '[data-cy=''vehicle-card'']'

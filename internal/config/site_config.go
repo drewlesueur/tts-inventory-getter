@@ -13,6 +13,8 @@ import (
 )
 
 type SiteConfig struct {
+	// Allow a live retry for dynamically protected listings with no synced inventory.
+	LiveOnCacheMiss bool `yaml:"liveOnCacheMiss,omitempty" json:"liveOnCacheMiss,omitempty"`
 	Name       string            `yaml:"name" json:"name"`
 	BaseURL    string            `yaml:"baseUrl" json:"baseUrl"`
 	ListPage   ListPageConfig    `yaml:"listPage" json:"listPage"`

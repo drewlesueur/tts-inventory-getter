@@ -647,8 +647,8 @@ func (s *Server) isCacheOnly(rawURL string) bool {
 
 // serveCacheOnlyScrapeOnce makes the scrape-once APIs honor the same synced
 // inventory cache as /v1/scrape/run. Static cache-only and dynamically flagged
-// protected domains never fall through to a live server scrape, even when the
-// cached inventory is older than 24 hours; the local-sync worker refreshes it.
+// protected domains serve even stale inventory. Only an explicitly opted-in
+// listing can retry a dynamic cache miss, matching /run for that listing.
 func (s *Server) serveCacheOnlyScrapeOnce(w http.ResponseWriter, r *http.Request, dealershipID, sourceURL, cacheKey string, triggers ...string) bool {
     trigger := "manual"
     if len(triggers) > 0 { trigger = triggers[0] }
@@ -675,6 +675,10 @@ func (s *Server) serveCacheOnlyScrapeOnce(w http.ResponseWriter, r *http.Request
     }
     diagnostics.Add(model.DiagnosticEvent{Stage:"cache_lookup",URL:sourceURL,Message:fmt.Sprintf("error=%v",err)})
 	if errors.Is(err, store.ErrNotFound) {
+		if template.LiveOnCacheMiss && !s.isCacheOnly(sourceURL) &&
+			store.NormalizeURLKey(template.BaseURL) == store.NormalizeURLKey(sourceURL) {
+			return false
+		}
         s.reportScrapeActivity(model.ScrapeResult{DealershipID: dealershipID, SourceURL: sourceURL, Status: model.RunStatusFailed, FailureReason: "Cache-only source has no cached inventory"}, trigger)
 		writeJSON(w, http.StatusNotFound, s.failedDiagnosticResponse("CACHE_NOT_FOUND", fmt.Errorf("url is local-sync only but no synced inventory exists yet"), diagnostics,dealershipID,sourceURL))
 		return true
