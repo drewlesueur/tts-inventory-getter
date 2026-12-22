@@ -5,13 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"strings"
 	"time"
-
-	"go.uber.org/zap"
 )
 
 // CurlFetcher delegates HTTP fetches to the Python curl_cffi script which
@@ -94,9 +91,6 @@ func (c *CurlFetcher) fetchWithCookieOpts(ctx context.Context, rawURL, cookie st
     var stderr boundedDiagnosticBuffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
-	if ctx.Value(runLogKey{}) != nil {
-		cmd.Stderr = io.MultiWriter(&stderr, &fetchProgressWriter{ctx: ctx, page: listingPage(rawURL)})
-	}
 
 	// In rendered mode the plain-HTTP fallback is worse than useless: the
 	// caller escalated precisely because HTTP returned a card-less shell, and
@@ -108,9 +102,7 @@ func (c *CurlFetcher) fetchWithCookieOpts(ctx context.Context, rawURL, cookie st
 		return c.fallback(ctx, rawURL, err)
 	}
 
-	LogRunStep(ctx, "python_start", listingPage(rawURL))
 	runErr := cmd.Run()
-	LogRunStep(ctx, "python_exit", listingPage(rawURL), zap.Bool("failed", runErr != nil), zap.Int64("durationMs", time.Since(started).Milliseconds()))
     recordSubprocessDiagnostics(ctx,method,rawURL,stderr.String())
 	if runErr != nil {
 		return onErr(diagnosticError(fmt.Errorf("curl_cffi exec failed: %w", runErr),stderr.String()))
@@ -145,7 +137,6 @@ func (c *CurlFetcher) fallback(ctx context.Context, rawURL string, origErr error
 	if c.Fallback == nil {
 		return "", origErr
 	}
-	LogRunStep(ctx, "python_http_fallback", listingPage(rawURL))
 	html, err := c.Fallback.Fetch(ctx, rawURL)
 	if err != nil || isDataDomeChallenge(html) {
 		return "", origErr

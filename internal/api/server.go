@@ -810,11 +810,7 @@ func (s *Server) handleScrapeRun(w http.ResponseWriter, r *http.Request) {
     diagnostics.Add(model.DiagnosticEvent{Stage:"request",URL:req.URL,Message:"synchronous scrape"})
 
     runActivity := model.ScrapeResult{ResultID:uuid.NewString(), DealershipID: req.DealershipID, SourceURL: req.URL, Status: model.RunStatusFailed, StartedAt: time.Now().UTC(), FailureReason: "Scrape did not complete"}
-	diagnosticContext, stopLog := scrape.WithRunLog(diagnosticContext, s.logger, runActivity.ResultID, req.URL)
-	defer stopLog()
-	scrape.LogRunStep(diagnosticContext, "request")
     defer func() {
-		scrape.LogRunStep(diagnosticContext, "save_result", zap.Int("items", runActivity.SuccessItems))
         runActivity.FailureReason=scrape.DiagnosticText(runActivity.FailureReason)
         runActivity.Diagnostics=diagnostics.Snapshot()
         runActivity.FinishedAt=time.Now().UTC()
@@ -822,18 +818,13 @@ func (s *Server) handleScrapeRun(w http.ResponseWriter, r *http.Request) {
         storeCtx,storeCancel:=context.WithTimeout(context.Background(),3*time.Second)
         defer storeCancel()
         if err:=s.store.UpsertResult(storeCtx,runActivity);err!=nil {s.logger.Warn("synchronous diagnostics save failed",zap.String("resultId",runActivity.ResultID),zap.Error(err))}
-		if req.DealershipID != "" {
-			scrape.LogRunStep(diagnosticContext, "report_activity")
-			s.reportScrapeActivity(runActivity, scrapeActivityTrigger(req.Options))
-		}
-		scrape.LogRunStep(diagnosticContext, "finished", zap.String("status", string(runActivity.Status)), zap.Int("items", runActivity.SuccessItems), zap.Int("errors", runActivity.ErrorCount))
+        if req.DealershipID!="" {s.reportScrapeActivity(runActivity,scrapeActivityTrigger(req.Options))}
     }()
 
 	// Hybrid mode: cache-first URLs (statically configured or auto-flagged as
 	// bot-protected on this host) are served from the synced cache.
 	_, frankman := scrape.FrankmanInventoryScope(req.URL)
 	forceLive := frankman || (req.Options != nil && req.Options.ForceLive != nil && *req.Options.ForceLive)
-	scrape.LogRunStep(diagnosticContext, "cache_routing", zap.Bool("forceLive", forceLive))
 	template, _ := s.sites.LoadByName(sites.CacheKeyForSourceURL(req.URL))
 	if !forceLive && template.RequiresLiveInventory() && s.isCacheOnly(req.URL) {
 		err := fmt.Errorf("Cache-only configuration prevents a fresh inventory pull and current in-transit counts")
@@ -896,7 +887,6 @@ func (s *Server) handleScrapeRun(w http.ResponseWriter, r *http.Request) {
 		SourceURL:    req.URL,
 		Options:      req.Options,
 	}
-	scrape.LogRunStep(diagnosticContext, "resolve_configuration", zap.Float64("timeoutSec", timeout.Seconds()))
 	site, err := s.resolveSiteConfig(diagnosticContext, onceReq)
 	if err != nil {
         runActivity.FailureReason = "Site configuration failed: " + err.Error()
@@ -918,12 +908,7 @@ func (s *Server) handleScrapeRun(w http.ResponseWriter, r *http.Request) {
 		scrapeOpts.BrowserStrategy = req.Options.BrowserStrategy
 	}
 
-	scrape.LogRunStep(ctx, "scrape_start", zap.Int("maxPages", site.ListPage.Pagination.MaxPages), zap.Bool("skipDetails", site.DetailPage.Skip))
 	result := s.scraper.ScrapeOnceWithOptions(ctx, req.URL, site, scrapeOpts)
-	if len(result.Errors) > 0 {
-		scrape.LogRunStep(ctx, "scrape_error", zap.String("code", result.Errors[0].Code))
-	}
-	scrape.LogRunStep(ctx, "scrape_complete", zap.Int("items", len(result.Items)), zap.Int("advertised", result.AdvertisedTotal), zap.Int("errors", len(result.Errors)))
 	if frankman && (len(result.Errors) > 0 || !time.Now().Before(result.FrankmanValidUntil)) {
 		message := firstErrorMessage(result.Errors)
 		if message == "" {
@@ -946,7 +931,6 @@ func (s *Server) handleScrapeRun(w http.ResponseWriter, r *http.Request) {
 	// Hybrid mode: a failed live scrape never returns empty when a synced cache
 	// exists. Bot-blocked failures additionally flag the URL for cache-first.
 	if len(result.Items) == 0 && !frankman && !site.RequiresLiveInventory() {
-		scrape.LogRunStep(ctx, "cache_fallback")
 		if isBotProtectionFailure(result.Errors) {
 			s.flagProtected(r.Context(), req.URL, firstErrorMessage(result.Errors))
 		}
@@ -968,7 +952,6 @@ func (s *Server) handleScrapeRun(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if len(result.Items) > 0 && !frankman && !site.RequiresLiveInventory() && !s.isCacheOnly(req.URL) {
-		scrape.LogRunStep(ctx, "unflag_protected")
 		s.unflagProtected(r.Context(), req.URL)
 	}
 
@@ -985,7 +968,6 @@ func (s *Server) handleScrapeRun(w http.ResponseWriter, r *http.Request) {
 		payload["verifiedCount"] = len(result.Items)
 		payload["frankmanValidUntil"] = result.FrankmanValidUntil
 	}
-	scrape.LogRunStep(ctx, "write_response")
 	writeJSON(w, http.StatusOK, payload)
 }
 

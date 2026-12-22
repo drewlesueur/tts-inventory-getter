@@ -16,10 +16,6 @@ import sys
 import json
 import asyncio
 
-def progress(stage):
-    print("SCRAPE_STEP " + stage, file=sys.stderr, flush=True)
-
-
 def diagnostic(method, source_url, status=0, final_url="", html="", message=""):
     try:
         # This is diagnostic output only; never include cookies or response bodies.
@@ -209,7 +205,6 @@ def try_brave_cdp(url: str):
 
     print(f"[brave] fetching via user browser at {cdp}", file=sys.stderr)
     try:
-        progress("brave_connect")
         with guarded_sync_browser(sync_playwright) as p:
             browser = p.chromium.connect_over_cdp(cdp)
             ctx = browser.contexts[0] if browser.contexts else browser.new_context()
@@ -225,9 +220,7 @@ def try_brave_cdp(url: str):
                     pass
                 # Slow dealer sites through the VPN tunnel routinely take 30-40s
                 # to domcontentloaded; 45s cut them off at the edge.
-                progress("brave_navigate")
                 resp = page.goto(url, wait_until="domcontentloaded", timeout=90000)
-                progress("brave_render")
                 page.wait_for_timeout(5000)
 
                 def content():
@@ -340,7 +333,6 @@ async def try_camoufox(url: str):
 
     print("[camoufox] launching Firefox...", file=sys.stderr)
     try:
-        progress("camoufox_launch")
         async with guarded_async_browser(new_camoufox) as browser:
             page = await browser.new_page()
 
@@ -351,7 +343,6 @@ async def try_camoufox(url: str):
             root = "{0.scheme}://{0.netloc}/".format(urlparse(url))
             if root.rstrip("/") != url.rstrip("/"):
                 try:
-                    progress("camoufox_warmup")
                     await page.goto(root, wait_until="domcontentloaded", timeout=30000)
                     for _ in range(5):
                         await asyncio.sleep(2)
@@ -361,12 +352,10 @@ async def try_camoufox(url: str):
                 except Exception as e:
                     print(f"[camoufox] warm-up skipped: {e}", file=sys.stderr)
 
-            progress("camoufox_navigate")
             response = await page.goto(url, wait_until="domcontentloaded")
 
             # Wait for DataDome to clear (usually instant with Camoufox)
             passed = False
-            progress("camoufox_wait")
             for attempt in range(8):
                 await asyncio.sleep(3)
                 content = await page.content()
@@ -395,7 +384,6 @@ async def try_camoufox(url: str):
                     last = -1
                     stable = 0
                     final = 0
-                    progress("camoufox_scroll")
                     for i in range(25):
                         await page.evaluate("() => { if (document.body) window.scrollTo(0, document.body.scrollHeight); }")
                         await asyncio.sleep(1.0)
@@ -443,7 +431,6 @@ def main():
 
     # Strategy 1: fast path with existing cookie
     if cookie and not skip_http:
-        progress("curl_cffi")
         html, new_cookie = try_curl_cffi(url, cookie)
         if html:
             print(json.dumps({"html": html, "cookie": new_cookie or cookie, "status": 200}))
@@ -452,7 +439,6 @@ def main():
     # Strategy 1.5: the user's VPN'd browser, when one is running with a CDP
     # port. Fast (~8s) and the only strategy that works for sites that firewall
     # this machine's IP outright, so it goes before the Camoufox launch.
-    progress("brave_check")
     html, _ = try_brave_cdp(url)
     if html:
         print(json.dumps({"html": html, "cookie": cookie, "status": 200}))
@@ -460,7 +446,6 @@ def main():
 
     # Strategy 2: Camoufox (works without any cookie, from any IP)
     print("[main] falling back to Camoufox...", file=sys.stderr)
-    progress("camoufox_check")
     html, new_cookie = asyncio.run(try_camoufox(url))
     if html:
         print(json.dumps({"html": html, "cookie": new_cookie, "status": 200}))

@@ -160,14 +160,12 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 	}
 	sourceURL = config.InventoryListingURL(sourceURL)
 	s = s.directListingService(site.Name)
-	LogRunStep(ctx, "first_page", listingPage(sourceURL))
 	firstHTML, renderErr := s.fetchListHTML(ctx, sourceURL, site, opts.BrowserStrategy, cookies)
 	if renderErr != nil {
 		reportProgress(opts, "render_failed", 0)
 		return RunResult{Errors: []model.StructuredError{{Code: "SCRAPE_RENDER_FAILED", Message: renderErr.Error()}}}
 	}
 	reportProgress(opts, "list_fetched", countCards(firstHTML, site.ListPage.CardSelector))
-	LogRunStep(ctx, "detect_totals")
 	detectedTotal, advertisedTotal := detectInventoryTotals(firstHTML, site)
 	effectiveMaxItems := effectiveMaxItems(site.ListPage.MaxItems, detectedTotal)
 	if s.Logger != nil {
@@ -181,12 +179,10 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 	}
 	optsWithCookies := opts
 	optsWithCookies.Cookies = cookies
-	LogRunStep(ctx, "pagination", zap.Int("advertised", advertisedTotal))
 	pages, pageErrs := s.collectPaginatedHTML(ctx, sourceURL, firstHTML, site, effectiveMaxItems, opts.BrowserStrategy, optsWithCookies)
     diagnostics.Add(model.DiagnosticEvent{Stage:"pagination",URL:sourceURL,Count:len(pages),Message:fmt.Sprintf("detectedTotal=%d; effectiveMaxItems=%d; paginationErrors=%d",detectedTotal,effectiveMaxItems,len(pageErrs))})
 	reportProgress(opts, "pages_collected", countCollectedCards(pages, site.ListPage.CardSelector))
 
-	LogRunStep(ctx, "pagination_complete", zap.Int("pages", len(pages)), zap.Int("errors", len(pageErrs)))
 	allItems := make([]model.InventoryItem, 0)
 	errs := make([]model.StructuredError, 0, len(pageErrs))
 	errs = append(errs, pageErrs...)
@@ -226,7 +222,6 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 			if _, isRegex := ex.(RegexExtractor); isRegex && haveStructuredItems {
 				continue
 			}
-			LogRunStep(ctx, "extract", listingPage(page.url), zap.String("extractor", fmt.Sprintf("%T", ex)))
 			items, e := ex.Extract(ctx, page.html, page.url, site)
             RecordDiagnostic(ctx,model.DiagnosticEvent{Stage:"extraction",Method:fmt.Sprintf("%T",ex),URL:page.url,Count:len(items),Message:fmt.Sprintf("items=%d; errors=%d",len(items),len(e))})
 			if len(items) > 0 {
@@ -250,7 +245,6 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 			}
 		}
 	}
-	LogRunStep(ctx, "normalize_and_dedupe", zap.Int("rows", len(allItems)))
 	for i := range allItems {
 		allItems[i] = NormalizeItem(sourceURL, allItems[i])
 		allItems[i] = applyItemAliases(allItems[i], opts.DealershipID, opts.SourceURL)
@@ -273,7 +267,6 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 	// recover them without any per-site selectors — so opting in per config meant
 	// silently shipping incomplete records. Costs one request per vehicle.
 	detailsWanted := !site.DetailPage.Skip
-	LogRunStep(ctx, "details", zap.Bool("skip", !detailsWanted), zap.Int("items", len(allItems)))
 	if detailsWanted && s.BatchDetailFetcher != nil {
 		// Render all detail pages in one Camoufox session (fast, DataDome-safe).
 		// On error (e.g. run deadline killed the batch) populated still carries
@@ -310,7 +303,6 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 			return RunResult{Errors: append(errs, model.StructuredError{Code: "INCOMPLETE_INVENTORY", Message: err.Error()}), AdvertisedTotal: advertisedTotal}
 		}
 	}
-	LogRunStep(ctx, "validate", zap.Int("items", len(allItems)))
 	allItems, invalidCount := filterInvalidInventoryItems(allItems, site.Name)
 	RecordDiagnostic(ctx,model.DiagnosticEvent{Stage:"validation",URL:sourceURL,Count:len(allItems),Message:fmt.Sprintf("accepted=%d; rejected=%d",len(allItems),invalidCount)})
     if invalidCount > 0 {
@@ -321,7 +313,6 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 	}
 	reportItemsProgress(opts, "details_deduped", allItems)
 
-	LogRunStep(ctx, "enrichment", zap.Bool("enabled", opts.EnableAIEnrichment && s.AIEnricher != nil))
 	if opts.EnableAIEnrichment && s.AIEnricher != nil {
 		for i := range allItems {
 			enriched, err := s.AIEnricher.Enrich(ctx, allItems[i], sourceURL)
@@ -430,7 +421,6 @@ func (s Service) fetchDetailsInline(ctx context.Context, allItems []model.Invent
 	// the work count separately and serialize updates with the item writes.
 	checked := 0
 	reportDetails := func() {
-		LogRunStep(ctx, "details_progress", zap.Int("checked", checked), zap.Int("total", len(pending)))
 		if opts.Progress != nil {
 			opts.Progress(Progress{Stage: "details_progress", TotalItems: model.ScrapedInventoryCount(allItems),
 				DetailsChecked: checked, DetailsTotal: len(pending)})
@@ -505,8 +495,6 @@ func (s Service) fetchListHTML(ctx context.Context, pageURL string, site config.
     defer func() {
         recordPageDiagnostic(ctx,"listing",strategy,pageURL,"",resultHTML,0,started,resultErr)
         cards:=countCards(resultHTML,site.ListPage.CardSelector)
-		LogRunStep(ctx, "listing_complete", listingPage(pageURL), zap.Int64("durationMs", time.Since(started).Milliseconds()),
-			zap.Int("bytes", len(resultHTML)), zap.Int("cards", cards), zap.Bool("failed", resultErr != nil))
         RecordDiagnostic(ctx,model.DiagnosticEvent{Stage:"listing_cards",URL:pageURL,Count:cards,Message:fmt.Sprintf("cards=%d",cards)})
     }()
 	// Primary path: the cookie-aware fetcher (CurlFetcher) self-heals — it tries
@@ -553,10 +541,8 @@ func (s Service) fetchListHTML(ctx context.Context, pageURL string, site config.
 		if cf, ok := s.Fetcher.(interface {
 			FetchWithCookie(context.Context, string, string) (string, error)
 		}); ok {
-			LogRunStep(ctx, "fetch", listingPage(pageURL), zap.String("fetcher", fmt.Sprintf("%T", cf)))
 			h, err := cf.FetchWithCookie(ctx, pageURL, cookieHeader(cookies))
 			if err == nil {
-				LogRunStep(ctx, "parse_listing", listingPage(pageURL), zap.Int("bytes", len(h)))
 				if isDataDomeChallenge(h) {
 					return "", fmt.Errorf("datadome challenge still present after all bypass strategies")
 				}
@@ -590,7 +576,6 @@ func (s Service) fetchListHTML(ctx context.Context, pageURL string, site config.
 				if rf, ok := any(s.Fetcher).(interface {
 					FetchRendered(context.Context, string, string) (string, error)
 				}); ok {
-					LogRunStep(ctx, "render_retry", listingPage(pageURL))
 					rh, rerr := rf.FetchRendered(ctx, pageURL, cookieHeader(cookies))
 					if s.Logger != nil {
 						s.Logger.Info("rendered retry", zap.String("url", pageURL), zap.Int("htmlLen", len(rh)), zap.Int("cards", countCards(rh, site.ListPage.CardSelector)), zap.Error(rerr))
@@ -626,7 +611,6 @@ func (s Service) fetchListHTML(ctx context.Context, pageURL string, site config.
 		if b == nil {
 			continue
 		}
-		LogRunStep(ctx, "browser_render", listingPage(pageURL), zap.String("browser", fmt.Sprintf("%T", b)))
 		h, err := b.Render(ctx, pageURL, site)
 		if err != nil {
 			renderErr = err
@@ -655,7 +639,6 @@ func (s Service) fetchListHTML(ctx context.Context, pageURL string, site config.
 			return "", fmt.Errorf("no browser html and fetcher is nil")
 		}
 		renderErr = Retry(ctx, 1, func() error {
-			LogRunStep(ctx, "http_fallback", listingPage(pageURL))
 			h, err := s.Fetcher.Fetch(ctx, pageURL)
 			if err != nil {
 				return err
@@ -722,7 +705,6 @@ func (s Service) collectPaginatedHTML(ctx context.Context, sourceURL, firstHTML 
 	idx := 0
 	for idx < len(pages) && len(pages) < maxPages {
 		cur := pages[idx]
-		LogRunStep(ctx, "find_page_links", listingPage(cur.url), zap.Int("collected", len(pages)))
 		nextURLs := extractNextPageURLs(cur.url, cur.html, site)
 		if len(nextURLs) == 0 {
 			nextURLs = inferDealerSyncFallbackURLs(cur.url, cur.html, maxPages-len(pages))
@@ -743,10 +725,7 @@ func (s Service) collectPaginatedHTML(ctx context.Context, sourceURL, firstHTML 
 				continue
 			}
 			var h string
-			attempt := 0
 			err := Retry(ctx, 2, func() error {
-				attempt++
-				LogRunStep(ctx, "pagination_fetch", listingPage(nextURL), zap.Int("attempt", attempt), zap.Int("collected", len(pages)))
 				pageHTML, ferr := s.fetchListHTML(ctx, nextURL, site, strategy, opts.Cookies)
 				if ferr != nil {
 					return ferr
