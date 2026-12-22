@@ -1,0 +1,20 @@
+name: url::www.babbittford.com/inventory/new
+baseUrl: https://www.babbittford.com/inventory/new
+# Team Velocity lists the vehicle data inline, with separate pagers for new and used.
+listPage:
+    waitSelectors:
+        - .clean-design-srp-card
+    cardSelector: .clean-design-srp-card
+    titleSelector: h2.vehiclebox-title-main
+    urlSelector: 'a[href*="/viewdetails/"]'
+    stockSelector: '#copy_stock'
+    vinSelector: '#copy_vin'
+    priceSelector: '[id$="-your-price"]'
+    mileageSelector: '.details-item-label:contains("Mileage") + .details-item-value'
+    imageSelector: img.srp-vehiclebox-image
+    totalSelector: .vehicle_results_label
+    pagination:
+        nextSelector: 'a.page-link[href*="page="]'
+        maxPages: 50
+detailPage:
+    skip: true

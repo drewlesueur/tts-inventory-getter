@@ -11,6 +11,8 @@ func TestInventoryLinksAllowDirectScraping(t *testing.T) {
 	s := Server{cfg: config.Config{CacheOnlyURLs: config.DefaultCacheOnlyURLs}}
 	loader := config.NewLoader("../../configs/sites")
 	for _, source := range []string{
+		"https://www.babbittford.com/inventory/new",
+		"https://www.babbittford.com/inventory/used",
 		"https://www.bobbycombsrvcenter.com/inventory",
 		"https://christensentrucksales.com/inventory/",
 		"https://www.dnkselect.com/pre-owned-cars",
