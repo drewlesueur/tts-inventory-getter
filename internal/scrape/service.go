@@ -811,6 +811,10 @@ func effectiveMaxItems(configMax, detectedTotal int) int {
 var inventoryTotalTextRe = regexp.MustCompile(`(?i)(?:\d+\s*[-–—]\s*\d+\s+of\s+|total\s+)([0-9][0-9,]{0,8})\s*(?:vehicles?|cars?|results?|inventory|listings?)?`)
 var inventoryAvailableTextRe = regexp.MustCompile(`(?i)\b([0-9][0-9,]{0,8})\s+(?:vehicles?|cars?|results?|listings?)\s+available\b`)
 
+// Team Velocity labels the total "Results: 158 Vehicles". Only trust this
+// form inside a configured total selector, never in arbitrary page text.
+var selectedResultsTotalRe = regexp.MustCompile(`(?i)^results:\s*([0-9][0-9,]{0,8})\s+vehicles?$`)
+
 var explicitInventoryTotalTextRe = regexp.MustCompile(`(?i)\b(?:[0-9]+\s*[-–—]\s*[0-9]+\s+of\s+|total\s+)([0-9][0-9,]{0,8})\s+(?:vehicles?|cars?|results?|listings?)(?:\b|[0-9])`)
 
 // Classic CarsForSale labels the range before the numbers ("Results 1 - 15 of 132").
@@ -839,7 +843,12 @@ func detectInventoryTotals(html string, site config.SiteConfig) (detected, adver
 	selectors := append([]string{site.ListPage.TotalSelector}, site.Discovery.TotalHints...)
 	for _, selector := range selectors {
 		if selector != "" {
-			if n := parseTotalText(doc.Find(selector).First().Text()); n > 0 {
+			label := strings.TrimSpace(doc.Find(selector).First().Text())
+			if m := selectedResultsTotalRe.FindStringSubmatch(label); m != nil {
+				n := parsePositiveInt(strings.ReplaceAll(m[1], ",", ""))
+				return n, n
+			}
+			if n := parseTotalText(label); n > 0 {
 				return n, n
 			}
 		}

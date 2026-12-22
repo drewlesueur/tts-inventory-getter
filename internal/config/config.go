@@ -27,9 +27,6 @@ var DefaultCacheOnlyURLs = []string{
 	// CarsForSale Blazor theme behind DataDome; needs the local residential-IP
 	// Brave path (no VPN).
 	"https://www.maxummotorsaz.com/cars-for-sale",
-	// Dealer.com. Unprotected, but a cloud live scrape takes 420s and fails every
-	// detail fetch, vs 6s locally — cache-only until the cloud is fixed.
-	"https://www.babbittford.com/all-inventory/index.htm",
 	// CarsForSale classic theme behind DataDome; needs the local bot-protection
 	// chain (Brave/Camoufox).
 	"https://www.statestreettruckstop.com/cars-for-sale",
