@@ -378,7 +378,8 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 			Items:        res.Items,
 			Errors:       res.Errors,
 		}
-		if template.RequiresLiveInventory() && event.Status == "failed" {
+		// A failed scrape with no rows is not a partial import.
+		if event.Status == "failed" && (template.RequiresLiveInventory() || len(res.Errors) > 0) {
 			record.Status = model.RunStatusFailed
 			record.FailureReason = scrape.DiagnosticText(event.Message)
 		} else if len(res.Errors) > 0 {

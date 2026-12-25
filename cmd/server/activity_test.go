@@ -194,3 +194,56 @@ func TestScheduledTwoPageDesktopCache(t *testing.T) {
     }
     if len(imports)!=2 || imports[0]!=urls[0]+" STK-0" || imports[1]!=urls[1]+" STK-1" { t.Fatalf("wrong imports: %v",imports) }
 }
+
+type redRockChallengeBrowser struct{}
+
+func (redRockChallengeBrowser) Render(context.Context, string, config.SiteConfig) (string, error) {
+	return "", fmt.Errorf("Red Rock returned a reCAPTCHA challenge instead of inventory")
+}
+
+func TestScheduledRedRockChallengePreservesInventory(t *testing.T) {
+	const source = "https://redrocknissan.com/cars/new-vehicles"
+	ctx := context.Background()
+	st := store.NewMemoryResultStore()
+	previous := store.CachedInventory{
+		SourceURL: source, UpdatedAt: time.Now().Add(-48*time.Hour),
+		Items: []model.InventoryItem{{StockID: "260221", VIN: "1N4BL4DV2TN367802", Price: "30959"}},
+	}
+	if err := st.UpsertCachedInventory(ctx, previous); err != nil {
+		t.Fatal(err)
+	}
+	events := make(chan inventoryapi.Activity, 4)
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/inventory/activity" {
+			t.Errorf("unexpected request after challenge: %s", r.URL.Path)
+			return
+		}
+		var body struct{ Event inventoryapi.Activity }
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		events <- body.Event
+		io.WriteString(w, `{"status":200}`)
+	}))
+	defer receiver.Close()
+	client := &inventoryapi.Client{BaseURL: receiver.URL}
+	pages := []inventoryapi.PageEntry{{AccountID: "account", DealershipID: "dealer", URL: source}}
+	runScheduledUpsertWithPages(zap.NewNop(), config.Config{DefaultRunTimeoutSec: 10},
+		scrape.Service{AltBrowser: redRockChallengeBrowser{}}, config.NewLoader(t.TempDir()),
+		nil, st, client, "test", "daily", pages)
+	select {
+	case event := <-events:
+		record, err := st.GetResult(ctx, event.ID)
+		if err != nil || event.Status != "failed" || record.Status != model.RunStatusFailed ||
+			!strings.Contains(record.FailureReason, "reCAPTCHA") {
+			t.Fatalf("challenge reported as %q, reason %q, err %v", record.Status, record.FailureReason, err)
+		}
+	default:
+		t.Fatal("missing scheduled scrape activity")
+	}
+	got, err := st.GetCachedInventory(ctx, source)
+	if err != nil || !got.UpdatedAt.Equal(previous.UpdatedAt) || len(got.Items) != 1 ||
+		got.Items[0].VIN != "1N4BL4DV2TN367802" || got.Items[0].StockID != "260221" || got.Items[0].Price != "30959" {
+		t.Fatalf("existing inventory changed: %+v, err %v", got, err)
+	}
+}

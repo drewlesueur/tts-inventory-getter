@@ -17,18 +17,26 @@ const redRockCards = `() => {
 	if (!list) return false;
 	const rows = [...list.querySelectorAll('[aria-label^="Listing for "]')];
 	if (!rows.length) return false;
-	const cards = list.redRockCards ||= new Map();
+	// Older rows may leave the DOM when another page loads. Reserve each
+	// position on first sight so an unloaded row cannot silently disappear.
+	const cards = document.redRockCards ||= new Map();
+	const labels = new Set();
 	for (const row of rows) {
+		const label = row.getAttribute("aria-label");
+		if (labels.has(label)) return false;
+		labels.add(label);
+		if (!cards.has(label)) cards.set(label, null);
 		if (row.querySelector('a[href^="/inventory/New-"]') && row.querySelector('li[data-pricing-element-id]')) {
-			cards.set(row.getAttribute("aria-label"), row.outerHTML);
+			cards.set(label, row.outerHTML);
 		}
 	}
-	const missing = rows.find(row => !cards.has(row.getAttribute("aria-label")));
+	const missing = rows.find(row => !cards.get(row.getAttribute("aria-label")));
 	if (missing || !list.textContent.includes("You've reached the end.")) {
 		(missing || list.lastElementChild).scrollIntoView({block: "center", behavior: "instant"});
 		return false;
 	}
-	return rows.map(row => cards.get(row.getAttribute("aria-label"))).join("");
+	const collected = [...cards.values()];
+	return !collected.includes(null) && collected.join("");
 }`
 
 func (s Service) redRockInventory(ctx context.Context, source string, site config.SiteConfig, opts Options) ([]model.InventoryItem, error) {

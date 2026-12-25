@@ -2,9 +2,12 @@ package scrape
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/chromedp/chromedp"
 	"github.com/drewlesueur/tts-inventory-getter/internal/config"
 )
 
@@ -39,5 +42,36 @@ func TestRedRockNewInventory(t *testing.T) {
 	}
 	if config.IsRedRockNewInventory(source+"?model=Altima") || config.IsRedRockNewInventory("https://example.com/cars/new-vehicles") {
 		t.Fatal("matched another inventory source")
+	}
+}
+
+func TestRedRockCollectsRemovedPages(t *testing.T) {
+	path := os.Getenv("CHROME_BIN")
+	if path == "" {
+		t.Skip("set CHROME_BIN for the browser fixture")
+	}
+	alloc, stop := chromedp.NewExecAllocator(context.Background(), append(chromedp.DefaultExecAllocatorOptions[:], chromedp.ExecPath(path))...)
+	defer stop()
+	tab, closeTab := chromedp.NewContext(alloc)
+	defer closeTab()
+	ctx, cancel := context.WithTimeout(tab, 15*time.Second)
+	defer cancel()
+	// Simulate the page replacing its first batch as the user scrolls.
+	var result string
+	err := chromedp.Run(ctx, chromedp.Navigate("about:blank"), chromedp.Evaluate(`(() => {
+		const collect = `+redRockCards+`;
+		const show = (stock, end) => {
+			document.body.innerHTML = '<div id="inventory-results"><section aria-label="Inventory List">' +
+				'<div aria-label="Listing for stock number ' + stock + '"><a href="/inventory/New-' + stock +
+				'"></a><ul><li data-pricing-element-id="1">Price</li></ul></div><footer></footer></section></div>';
+			if (end) document.querySelector('footer').textContent = "You've reached the end.";
+		};
+		show("first", false);
+		if (collect()) return "premature completion";
+		show("last", true);
+		return collect();
+	})()`, &result))
+	if err != nil || !strings.Contains(result, "/inventory/New-first") || !strings.Contains(result, "/inventory/New-last") {
+		t.Fatalf("incomplete inventory across page replacement: %q, %v", result, err)
 	}
 }
