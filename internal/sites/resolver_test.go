@@ -134,3 +134,14 @@ func TestResolver_ReturnsDiscoveryErrorWithoutCache(t *testing.T) {
 		t.Fatalf("expected error when cache missing and discovery unavailable")
 	}
 }
+
+func TestResolver_RedRockOverridesGenericTemplate(t *testing.T) {
+	const source = "https://redrocknissan.com/cars/new-vehicles"
+	loader := config.NewLoader(t.TempDir())
+	key := CacheKeyForSourceURL(source)
+	loader.Cache(key, config.SiteConfig{Name: key, ListPage: config.ListPageConfig{CardSelector: ".inventory-item, article, li"}})
+	site, err := (Resolver{Loader: loader}).Resolve(context.Background(), "dealer", source)
+	if err != nil || site.Name != "redrocknissan" || site.BaseURL != source {
+		t.Fatalf("Red Rock resolved to %q at %q: %v", site.Name, site.BaseURL, err)
+	}
+}

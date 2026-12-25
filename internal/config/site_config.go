@@ -325,3 +325,9 @@ func IsCarvinATXInventoryURL(raw string) bool {
 	host := strings.ToLower(u.Hostname())
 	return (host == "carvinatx.com" || host == "www.carvinatx.com") && strings.TrimRight(u.Path, "/") == "/inventory"
 }
+
+func IsRedRockNewInventory(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	return err == nil && strings.EqualFold(u.Host, "redrocknissan.com") &&
+		strings.TrimSuffix(u.Path, "/") == "/cars/new-vehicles" && u.RawQuery == ""
+}

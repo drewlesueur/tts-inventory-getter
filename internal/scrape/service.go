@@ -143,6 +143,13 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 		diagnostics.Add(model.DiagnosticEvent{Stage: "inventory_feed", Method: "frankman", URL: sourceURL, Count: len(items)})
 		return RunResult{Items: items, FrankmanValidUntil: deadline}
 	}
+	if config.IsRedRockNewInventory(sourceURL) {
+		items, err := s.redRockInventory(ctx, sourceURL, site, opts)
+		if err != nil {
+			return RunResult{Errors: []model.StructuredError{{Code: "INCOMPLETE_INVENTORY", Message: err.Error()}}}
+		}
+		return RunResult{Items: items, AdvertisedTotal: len(items)}
+	}
 	if config.IsCarvinATXInventoryURL(sourceURL) {
 		return s.scrapeCarvinATX(ctx, sourceURL, site, opts)
 	}

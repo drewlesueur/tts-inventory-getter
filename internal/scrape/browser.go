@@ -144,6 +144,21 @@ func (b *ChromeBrowser) Render(ctx context.Context, urlStr string, site config.S
 		}
 	}
 
+	if config.IsRedRockNewInventory(urlStr) {
+		var cards string
+		err := chromedp.Run(timeoutCtx, chromedp.PollFunction(redRockCards, &cards, chromedp.WithPollingInterval(150*time.Millisecond)))
+		if err != nil {
+			// An HTTP 200 can be a challenge page. Check only the main document
+			// after waiting, since ordinary inventory pages can embed reCAPTCHA.
+			var challenge bool
+			if check := chromedp.Run(timeoutCtx, chromedp.Evaluate(`document.baseURI.startsWith("https://www.google.com/recaptcha/challengepage/")`, &challenge)); check == nil && challenge {
+				return "", fmt.Errorf("Red Rock returned a reCAPTCHA challenge instead of inventory")
+			}
+			return "", fmt.Errorf("waiting for all Red Rock listings and the end marker: %w", err)
+		}
+		return cards, nil
+	}
+
 	waitForListSelector := func() {
 		// Keep selector waits short so missing selectors don't consume most of the render timeout.
 		if len(site.ListPage.WaitSelectors) == 0 {
