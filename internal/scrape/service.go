@@ -167,7 +167,7 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 	}
 	sourceURL = config.InventoryListingURL(sourceURL)
 	s = s.directListingService(site.Name)
-	if site.Name == config.CRSSite {
+	if site.Name == config.CRSSite || site.Name == config.NorthshoreSite {
 		// A regex fallback can synthesize stock from a VIN even when the
 		// dealer stock cell is absent. Only use explicitly labeled cards.
 		s.Extractors = []Extractor{DOMExtractor{}}
@@ -180,8 +180,8 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 	reportProgress(opts, "list_fetched", countCards(firstHTML, site.ListPage.CardSelector))
 	detectedTotal, advertisedTotal := detectInventoryTotals(firstHTML, site)
 	effectiveMaxItems := effectiveMaxItems(site.ListPage.MaxItems, detectedTotal)
-	if site.Name == config.CRSSite {
-		// Compare the entire result with the pager before accepting it.
+	if site.Name == config.CRSSite || site.Name == config.NorthshoreSite {
+		// Validate the entire listing before applying a preview limit.
 		effectiveMaxItems = 0
 	}
 	if s.Logger != nil {
@@ -272,6 +272,13 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 	}
 	allItems = Dedupe(allItems)
 	reportItemsProgress(opts, "items_deduped", allItems)
+	if site.Name == config.NorthshoreSite {
+		if len(pageErrs) > 0 || advertisedTotal == 0 || len(allItems) != advertisedTotal {
+			message := fmt.Sprintf("Northshore inventory incomplete: expected %d vehicles, extracted %d", advertisedTotal, len(allItems))
+			return RunResult{Errors: append(errs, model.StructuredError{Code: "INCOMPLETE_INVENTORY", Message: message}), AdvertisedTotal: advertisedTotal}
+		}
+		allItems = limitIndexItems(allItems, site.ListPage.MaxItems)
+	}
 	if len(allItems) > 0 {
 		filteredErrs := make([]model.StructuredError, 0, len(errs))
 		for _, e := range errs {
@@ -768,6 +775,11 @@ func (s Service) collectPaginatedHTML(ctx context.Context, sourceURL, firstHTML 
 				if site.ListPage.CardSelector != "" && countCards(pageHTML, site.ListPage.CardSelector) == 0 {
 					return fmt.Errorf("pagination page returned zero inventory cards")
 				}
+				if site.Name == config.NorthshoreSite {
+					if err := validateNorthshorePage(nextURL, pageHTML); err != nil {
+						return err
+					}
+				}
 				// The DealerCenter platform sometimes ignores ?PageNumber=N and
 				// re-serves page 1; treat a page-number mismatch as a failed
 				// fetch so it retries instead of silently duplicating page 1.
@@ -879,6 +891,13 @@ func detectInventoryTotals(html string, site config.SiteConfig) (detected, adver
 	for _, selector := range selectors {
 		if selector != "" {
 			label := strings.TrimSpace(doc.Find(selector).First().Text())
+			if site.Name == config.NorthshoreSite {
+				if m := northshoreTotal.FindStringSubmatch(label); m != nil {
+					total := parsePositiveInt(strings.ReplaceAll(m[1], ",", ""))
+					return total, total
+				}
+				return 0, 0
+			}
 			if site.Name == config.CRSSite {
 				m := dealerCarSearchTotal.FindStringSubmatch(label)
 				if m == nil {
@@ -939,6 +958,9 @@ func extractNextPageURLs(pageURL, html string, site config.SiteConfig) []string 
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(html))
 	if err != nil {
 		return nil
+	}
+	if site.Name == config.NorthshoreSite {
+		return northshoreNextPage(pageURL, doc, site.ListPage.Pagination.NextSelector)
 	}
 	if site.Name == config.CRSSite {
 		// Only the first pager is needed to enumerate every page. Ignore
