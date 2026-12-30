@@ -13,6 +13,7 @@ import (
 )
 
 type SiteConfig struct {
+	DealerCarSearchGrid bool `yaml:"dealerCarSearchGrid,omitempty" json:"dealerCarSearchGrid,omitempty"`
 	// Allow a live retry for dynamically protected listings with no synced inventory.
 	LiveOnCacheMiss bool `yaml:"liveOnCacheMiss,omitempty" json:"liveOnCacheMiss,omitempty"`
 	Name       string            `yaml:"name" json:"name"`
@@ -22,6 +23,7 @@ type SiteConfig struct {
 	Regex      RegexConfig       `yaml:"regex" json:"regex"`
 	Discovery  DiscoveryMetadata `yaml:"discovery,omitempty" json:"discovery,omitempty"`
 	CarsCommerce *CarsCommerceConfig `yaml:"carsCommerce,omitempty" json:"carsCommerce,omitempty"`
+	MotiveSearchKey string `yaml:"motiveSearchKey,omitempty" json:"motiveSearchKey,omitempty"`
 	// ExtraCookies is runtime-only (not persisted). Used to inject session cookies
 	// like datadome into browser and HTTP fetcher requests.
 	ExtraCookies map[string]string `yaml:"-" json:"-"`
@@ -43,7 +45,53 @@ const CRSSite = "crsamerica"
 
 // Legacy caches cannot prove complete pagination or in-transit exclusions.
 func (s SiteConfig) RequiresLiveInventory() bool {
-	return s.Name == CRSSite || IsRedRockNewInventory(s.BaseURL) || (s.CarsCommerce != nil && s.CarsCommerce.SkipUnstockedInTransit)
+	return s.VerifiesListing() || s.Name == CRSSite || IsRedRockNewInventory(s.BaseURL) || (s.CarsCommerce != nil && s.CarsCommerce.SkipUnstockedInTransit)
+}
+
+func (s SiteConfig) VerifiesListing() bool {
+	return s.DealerCarSearchGrid || s.MotiveSearchKey != ""
+}
+
+func (s SiteConfig) LiveInventoryConflict() string {
+	if s.DealerCarSearchGrid {
+		return "Cache-only configuration prevents verifying all DealerCarSearch pages"
+	}
+	if s.MotiveSearchKey != "" {
+		return "Cache-only configuration prevents verifying the full Motive inventory"
+	}
+	return "Cache-only configuration prevents a fresh inventory pull"
+}
+
+const BentonNewInventory = "https://bentonnissan.com/cars/new-inventory"
+
+// Only tracking parameters leave the inventory scope unchanged.
+func IsBentonNewInventoryURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Fragment != "" || strings.TrimSuffix(u.EscapedPath(), "/") != "/cars/new-inventory" {
+		return false
+	}
+	host := strings.ToLower(u.Host)
+	switch u.Scheme {
+	case "https":
+		host = strings.TrimSuffix(host, ":443")
+	case "http":
+		host = strings.TrimSuffix(host, ":80")
+	default:
+		return false
+	}
+	if host != "bentonnissan.com" && host != "www.bentonnissan.com" {
+		return false
+	}
+	params, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return false
+	}
+	for key := range params {
+		if !strings.HasPrefix(key, "utm_") && key != "gclid" && key != "fbclid" {
+			return false
+		}
+	}
+	return true
 }
 
 // InventoryListingURL maps old assignments to their inventory pages. Leave

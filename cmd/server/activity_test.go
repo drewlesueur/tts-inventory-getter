@@ -247,3 +247,58 @@ func TestScheduledRedRockChallengePreservesInventory(t *testing.T) {
 		t.Fatalf("existing inventory changed: %+v, err %v", got, err)
 	}
 }
+
+func TestScheduledListingSnapshots(t *testing.T) {
+	requests := make(chan string, 8)
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/inventory/activity" {
+			var report struct { Event inventoryapi.Activity }
+			if json.NewDecoder(r.Body).Decode(&report) != nil || report.Event.Status != "failed" {
+				t.Error("expected an explicit failure for an obsolete template")
+			}
+			requests <- "failed"
+			return
+		}
+		var body struct {
+			AccountID, DealershipID, ActivityTrigger string
+			ReconcileScheduledInventory bool
+			Items json.RawMessage
+		}
+		if r.URL.Path != "/upsertAccountInventory" || json.NewDecoder(r.Body).Decode(&body) != nil ||
+			!body.ReconcileScheduledInventory || body.ActivityTrigger != "scheduled" ||
+			body.AccountID != "fixture" || len(body.Items) != 0 {
+			t.Error("expected a scheduled verification request without inventory rows")
+		}
+		requests <- body.DealershipID
+		if body.DealershipID == "benton" {
+			http.Error(w, "incomplete", http.StatusBadGateway)
+			return
+		}
+		fmt.Fprint(w, `{"status":200,"data":{"totalVehicles":2,"removed":1}}`)
+	}))
+	defer receiver.Close()
+	client := &inventoryapi.Client{BaseURL:receiver.URL, ServiceKey:"fixture"}
+	pages := []inventoryapi.PageEntry{
+		{AccountID:"fixture", DealershipID:"arslan", URL:"https://fiuzamotors.com/newandusedcars?clearall=1", ReconcileScheduledInventory:true},
+		{AccountID:"fixture", DealershipID:"benton", URL:config.BentonNewInventory, ReconcileScheduledInventory:true},
+	}
+	runScheduledUpsertWithPages(zap.NewNop(), config.Config{}, scrape.Service{}, config.NewLoader("../../configs/sites"), nil, store.NewMemoryResultStore(), client, "fixture", "daily", pages)
+	if len(requests) != 2 || <-requests != "arslan" || <-requests != "benton" {
+		t.Fatal("expected one reconciliation per owner with no fallback import")
+	}
+
+	// Older deployments may have both a discovered HTML template and cached rows.
+	st := store.NewMemoryResultStore()
+	loader := config.NewLoader(t.TempDir())
+	for _, page := range pages {
+		loader.Cache(sites.CacheKeyForSourceURL(page.URL), config.SiteConfig{BaseURL:page.URL})
+		if err := st.FlagProtectedURL(context.Background(), store.ProtectedURL{SourceURL:page.URL}); err != nil { t.Fatal(err) }
+		if err := st.UpsertCachedInventory(context.Background(), store.CachedInventory{
+			SourceURL:page.URL, Items:[]model.InventoryItem{{StockID:"STALE"}},
+		}); err != nil { t.Fatal(err) }
+	}
+	runScheduledUpsertWithPages(zap.NewNop(), config.Config{}, scrape.Service{}, loader, nil, st, client, "fixture", "daily", pages)
+	if len(requests) != 2 || <-requests != "failed" || <-requests != "failed" {
+		t.Fatal("obsolete templates must fail before cached inventory reaches import")
+	}
+}

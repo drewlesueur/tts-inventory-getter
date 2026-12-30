@@ -22,6 +22,7 @@ type Client struct {
 }
 
 type PageEntry struct {
+	ReconcileScheduledInventory bool `json:"reconcileScheduledInventory"`
 	AccountID                     string `json:"accountID"`
 	DealershipID                  string `json:"dealershipId"`
 	URL                           string `json:"url"`
@@ -91,6 +92,51 @@ func (c *Client) httpClient() *http.Client {
 
 func (c *Client) baseURL() string {
 	return strings.TrimRight(c.BaseURL, "/")
+}
+
+func (c *Client) ReconcileScheduledInventory(ctx context.Context, accountID, dealershipID string) (total, removed int, err error) {
+	body, err := json.Marshal(struct {
+		AccountID string `json:"accountID"`
+		DealershipID string `json:"dealershipId"`
+		ActivityTrigger string `json:"activityTrigger"`
+		ReconcileScheduledInventory bool `json:"reconcileScheduledInventory"`
+	}{AccountID: accountID, DealershipID: dealershipID, ActivityTrigger: "scheduled", ReconcileScheduledInventory: true})
+	if err != nil {
+		return 0, 0, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL()+"/upsertAccountInventory", bytes.NewReader(body))
+	if err != nil {
+		return 0, 0, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Service-Key", c.ServiceKey)
+	client := *c.httpClient()
+	client.Timeout = 0
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		message, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return 0, 0, fmt.Errorf("scheduled inventory reconciliation HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(message)))
+	}
+	var result struct {
+		Status int `json:"status"`
+		Message string `json:"message"`
+		Data struct {
+			Total *int `json:"totalVehicles"`
+			Removed int `json:"removed"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&result); err != nil {
+		return 0, 0, fmt.Errorf("decode scheduled inventory reconciliation response: %w", err)
+	}
+	if result.Status != http.StatusOK || result.Data.Total == nil {
+		return 0, 0, fmt.Errorf("scheduled inventory reconciliation did not confirm a save: %s", result.Message)
+	}
+	return *result.Data.Total, result.Data.Removed, nil
 }
 
 func (c *Client) ListPages(ctx context.Context) ([]PageEntry, error) {

@@ -1,34 +1,20 @@
 name: url::fiuzamotors.com/newandusedcars
-# DealerCarSearch platform (i08r_* markup). Pagination is a JS form POST via
-# changePage()/applyFiltersApi() with no crawlable hrefs; extractDealerCarSearchPageURLs
-# synthesizes the ?page=N URLs from the "Page: X of Y" pager text.
 baseUrl: https://fiuzamotors.com/newandusedcars
+dealerCarSearchGrid: true
 listPage:
     waitSelectors:
-        - .i08r-invBox
-    cardSelector: .i08r-invBox
-    titleSelector: .i08r_vehicleTitle, .i08r_vehicleTitleGrid
+        - .grid-view-card
+    cardSelector: .grid-view-card
+    titleSelector: .vehicleTitle
     urlSelector: a[href*='/vdp/']
-    stockSelector: .i08r_optStock
-    priceSelector: .i08r_priceWrap .price-2, .i08r_priceWrap [class*='price-']
-    mileageSelector: .i08r_optMileage
-    imageSelector: img.i08r_mainImg
+    vinSelector: .i13r_optVin
+    stockSelector: .i13r_optStock
+    priceSelector: .i13r_priceWrap .price-price
+    mileageSelector: .i13r_optMileage
+    imageSelector: img[data-src]
     totalSelector: .pager-summary
-    pagination:
-        type: ""
-        nextSelector: ""
-        loadMoreSelector: ""
-        maxPages: 0
-        infiniteScroll: false
-        scrollMaxAttempts: 0
-        clickMaxAttempts: 0
 detailPage:
-    imageSelectors:
-        - .gallery img
-        - img[data-src]
-        - img[src*='vehicle']
-    vinSelector: ""
-    stockSelector: ""
+    skip: true
 regex:
     stock:
         - (?i)stock\s*#?[:\-]?\s*([a-z0-9\-]+)

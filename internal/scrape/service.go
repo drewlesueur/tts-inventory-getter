@@ -156,6 +156,9 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 	if config.IsCarvinATXInventoryURL(sourceURL) {
 		return s.scrapeCarvinATX(ctx, sourceURL, site, opts)
 	}
+	if site.MotiveSearchKey != "" {
+		return scrapeBentonNew(ctx, sourceURL, site, opts)
+	}
 	if site.CarsCommerce != nil {
 		return scrapeCarsCommerce(ctx, sourceURL, site, opts)
 	}
@@ -183,7 +186,7 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 	reportProgress(opts, "list_fetched", countCards(firstHTML, site.ListPage.CardSelector))
 	detectedTotal, advertisedTotal := detectInventoryTotals(firstHTML, site)
 	effectiveMaxItems := effectiveMaxItems(site.ListPage.MaxItems, detectedTotal)
-	if site.Name == config.CRSSite {
+	if site.Name == config.CRSSite || site.DealerCarSearchGrid {
 		// Compare the entire result with the pager before accepting it.
 		effectiveMaxItems = 0
 	}
@@ -210,6 +213,18 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 	allItems := make([]model.InventoryItem, 0)
 	errs := make([]model.StructuredError, 0, len(pageErrs))
 	errs = append(errs, pageErrs...)
+	var expectedGrid map[string]string
+	if site.DealerCarSearchGrid {
+		if len(pageErrs) != 0 {
+			return RunResult{Errors: pageErrs}
+		}
+		var err error
+		expectedGrid, err = gridIdentities(pages, site)
+		if err != nil {
+			return RunResult{Errors: []model.StructuredError{{Code: "INCOMPLETE_INVENTORY", Message: err.Error()}}}
+		}
+		advertisedTotal = len(expectedGrid)
+	}
 	var expectedGoliathDetails int
 	for _, page := range pages {
 		// These single-page templates have an authoritative inventory index.
@@ -367,6 +382,12 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 
 	if len(allItems) == 0 {
 		errs = append(errs, model.StructuredError{Code: "NO_ITEMS", Message: fmt.Sprintf("no inventory found for %s", sourceURL)})
+	}
+	if site.DealerCarSearchGrid {
+		if len(errs) != 0 || !matchesGrid(allItems, expectedGrid) {
+			return RunResult{Errors: append(errs, model.StructuredError{Code: "INCOMPLETE_INVENTORY", Message: "extracted vehicles do not match DealerCarSearch listings"})}
+		}
+		allItems = limitIndexItems(allItems, site.ListPage.MaxItems)
 	}
 	reportItemsProgress(opts, "completed", allItems)
 	return RunResult{Items: allItems, Errors: errs, AdvertisedTotal: advertisedTotal}
@@ -744,7 +765,7 @@ func (s Service) collectPaginatedHTML(ctx context.Context, sourceURL, firstHTML 
 	for idx < len(pages) && len(pages) < maxPages {
 		cur := pages[idx]
 		nextURLs := extractNextPageURLs(cur.url, cur.html, site)
-		if len(nextURLs) == 0 {
+		if len(nextURLs) == 0 && !site.DealerCarSearchGrid {
 			nextURLs = inferDealerSyncFallbackURLs(cur.url, cur.html, maxPages-len(pages))
 		}
 		if s.Logger != nil {
@@ -796,6 +817,8 @@ func (s Service) collectPaginatedHTML(ctx context.Context, sourceURL, firstHTML 
 				s.Logger.Info("pagination page collected", zap.String("nextUrl", nextURL), zap.Int("pagesCollected", len(pages)))
 			}
 		}
+		// The grid's first summary enumerates every remaining page.
+		if site.DealerCarSearchGrid { break }
 		idx++
 	}
 	return pages, errs
@@ -950,6 +973,10 @@ func extractNextPageURLs(pageURL, html string, site config.SiteConfig) []string 
 		if m == nil || m[1] != "1" || parsePositiveInt(m[2]) > 200 {
 			return nil
 		}
+		return extractDealerCarSearchPageURLs(pageURL, doc)
+	}
+	if site.DealerCarSearchGrid {
+		// Unrelated links and last-page back links may also contain ?page=.
 		return extractDealerCarSearchPageURLs(pageURL, doc)
 	}
 	if site.Name == mesaSite {
