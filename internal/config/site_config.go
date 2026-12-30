@@ -13,6 +13,8 @@ import (
 )
 
 type SiteConfig struct {
+	// Require a fresh count and a unique VIN and assigned stock for every importable vehicle.
+	RequireCompleteInventory bool `yaml:"requireCompleteInventory,omitempty" json:"requireCompleteInventory,omitempty"`
 	// Allow a live retry for dynamically protected listings with no synced inventory.
 	LiveOnCacheMiss bool `yaml:"liveOnCacheMiss,omitempty" json:"liveOnCacheMiss,omitempty"`
 	Name       string            `yaml:"name" json:"name"`
@@ -39,9 +41,9 @@ type CarsCommerceConfig struct {
 	ExcludeConflictingStock bool `yaml:"excludeConflictingStock,omitempty" json:"excludeConflictingStock,omitempty"`
 }
 
-// Cache-only copies have no in-transit counts for this adapter.
+// Cached rows carry neither source counts nor in-transit exclusions.
 func (s SiteConfig) RequiresLiveInventory() bool {
-	return s.CarsCommerce != nil && s.CarsCommerce.SkipUnstockedInTransit
+	return s.RequireCompleteInventory || (s.CarsCommerce != nil && s.CarsCommerce.SkipUnstockedInTransit)
 }
 
 // InventoryListingURL maps old assignments to their inventory pages. Leave

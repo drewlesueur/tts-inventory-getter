@@ -561,3 +561,40 @@ func TestAutoSenseProtectedCacheMiss(t *testing.T) {
 		})
 	}
 }
+
+func TestCompleteInventoryRejectsUnverifiedCache(t *testing.T) {
+	ctx := context.Background()
+	loader := config.NewLoader("../../configs/sites")
+	cfg := config.Config{ServiceKey: "fixture-key", RequestBodyLimitMB: 2, RateLimitRPS: 30, RateLimitBurst: 30, DefaultRunTimeoutSec: 10}
+	for _, source := range []string{
+		"https://www.jnautosales.com/used-vehicles-huntington-ut",
+		"https://www.seacoastmazda.com/searchnew.aspx",
+	} {
+		t.Run(source, func(t *testing.T) {
+			site, err := loader.LoadByName(sites.CacheKeyForSourceURL(source))
+			if err != nil { t.Fatal(err) }
+			items := []model.InventoryItem{{StockID: "stale-stock", VIN: "JM1BPAAL4V1918063"}}
+			now := time.Now()
+			if isFreshScrapeCacheForSite(model.ScrapeResult{Status: model.RunStatusSuccess, Items: items, FinishedAt: now}, site, now) {
+				t.Fatal("a cached row does not establish listing completeness")
+			}
+			st := store.NewMemoryResultStore()
+			if err := st.FlagProtectedURL(ctx, store.ProtectedURL{SourceURL: source}); err != nil { t.Fatal(err) }
+			if err := st.UpsertCachedInventory(ctx, store.CachedInventory{SourceURL: source, Items: items, UpdatedAt: now}); err != nil { t.Fatal(err) }
+			server := NewServer(cfg, zap.NewNop(), scrape.Service{Fetcher: blockedFetcher{}}, loader, st, testMetrics(), nil, nil, nil)
+			req := httptest.NewRequest(http.MethodPost, "/v1/scrape/run", strings.NewReader(`{"url":"`+source+`"}`))
+			req.Header.Set("X-Service-Key", cfg.ServiceKey)
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			server.Router().ServeHTTP(w, req)
+			var result struct {
+				Items []model.InventoryItem
+				Errors []model.StructuredError
+			}
+			if json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Items) != 0 || len(result.Errors) == 0 ||
+				!strings.Contains(result.Errors[0].Message, "403") {
+				t.Fatalf("expected the access failure without cached vehicles, got %s", w.Body.String())
+			}
+		})
+	}
+}
