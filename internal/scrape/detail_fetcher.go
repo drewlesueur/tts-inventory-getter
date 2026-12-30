@@ -44,6 +44,16 @@ func populateDetailsFromHTML(ctx context.Context, sizeCache *ImageSizeCache, ite
 	if err != nil {
 		return item, err
 	}
+	// A missing table cell must not fall through to a stock date or another
+	// vehicle in the recommendations section.
+	if site.RequireCompleteInventory && site.DetailPage.StockSelector != "" {
+		item.VIN = validVINCandidate(doc.Find(site.DetailPage.VINSelector).First().Text())
+		item.StockID = normalizeStockID(doc.Find(site.DetailPage.StockSelector).First().Text())
+		if item.VIN == "" || isMissingStockID(item.StockID) {
+			return item, fmt.Errorf("missing VIN or stock in configured vehicle details")
+		}
+		item.Stock = item.StockID
+	}
 	// These dealers publish the vehicle identity in a specific block. The
 	// general text scan can pick up unrelated links and footer text.
 	switch site.Name {

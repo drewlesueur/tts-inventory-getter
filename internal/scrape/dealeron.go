@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/drewlesueur/tts-inventory-getter/internal/model"
 )
 
 // DealerOn "Cosmos" SPA sites (markmillersubarusouthtowne.com etc.) serve only
@@ -43,6 +45,7 @@ type dealerOnPricingPanel struct {
 }
 
 type dealerOnVehicleCard struct {
+	VehicleInTransit   bool    `json:"VehicleInTransit"`
 	VehicleVin         string  `json:"VehicleVin"`
 	VehicleYear        int     `json:"VehicleYear"`
 	VehicleMake        string  `json:"VehicleMake"`
@@ -93,18 +96,18 @@ func dealerOnPrice(vc *dealerOnVehicleCard) string {
 	return best
 }
 
-func (s Service) expandDealerOnInventory(ctx context.Context, pageURL, renderedHTML string) string {
+func (s Service) expandDealerOnInventory(ctx context.Context, pageURL, renderedHTML string, strict bool) (string, error) {
 	if !strings.Contains(renderedHTML, "dealeron_tagging_data") || !strings.Contains(renderedHTML, "vhcliaa") {
-		return renderedHTML
+		return renderedHTML, nil
 	}
 	m := dealerOnTaggingRe.FindStringSubmatch(renderedHTML)
 	if len(m) < 3 {
-		return renderedHTML
+		return renderedHTML, nil
 	}
 	dealerID, pageID := m[1], m[2]
 	u, err := url.Parse(pageURL)
 	if err != nil || u.Host == "" {
-		return renderedHTML
+		return renderedHTML, nil
 	}
 	apiBase := fmt.Sprintf("%s://%s/api/vhcliaa/vehicle-pages/cosmos/srp/vehicles/%s/%s?host=%s",
 		u.Scheme, u.Host, dealerID, pageID, u.Host)
@@ -113,34 +116,62 @@ func (s Service) expandDealerOnInventory(ctx context.Context, pageURL, renderedH
 	cards.WriteString(`<section data-dealeron-api-inventory="true">`)
 	seen := map[string]bool{}
 	total := 0
+	expected, excluded := 0, 0
 	totalPages := 1
 	for page := 1; page <= totalPages && page <= 40; page++ {
 		if page > 1 {
 			// Be polite to the dealer's API — don't hammer pages back-to-back.
 			select {
 			case <-ctx.Done():
-				return renderedHTML
+				if strict { return "", ctx.Err() }
+				return renderedHTML, nil
 			case <-time.After(400 * time.Millisecond):
 			}
 		}
 		body, ferr := fetchDealerOnJSON(ctx, fmt.Sprintf("%s&pt=%d", apiBase, page))
 		if ferr != nil {
+			if strict { return "", fmt.Errorf("DealerOn page %d: %w", page, ferr) }
 			break
 		}
 		var resp dealerOnSRPResponse
 		if jerr := json.Unmarshal([]byte(body), &resp); jerr != nil {
+			if strict { return "", fmt.Errorf("DealerOn page %d: %w", page, jerr) }
 			break
 		}
-		if resp.Paging.PaginationDataModel.TotalPages > totalPages {
+		if strict {
+			paging := resp.Paging.PaginationDataModel
+			if page == 1 {
+				expected, totalPages = paging.TotalCount, paging.TotalPages
+			}
+			if paging.PageNumber != page || paging.TotalCount != expected || paging.TotalPages != totalPages || expected <= 0 || totalPages < 1 || totalPages > 40 {
+				return "", fmt.Errorf("inconsistent DealerOn paging on page %d", page)
+			}
+		} else if resp.Paging.PaginationDataModel.TotalPages > totalPages {
 			totalPages = resp.Paging.PaginationDataModel.TotalPages
 		}
 		added := 0
 		for _, dc := range resp.DisplayCards {
 			vc := dc.VehicleCard
-			if vc == nil || vc.VehicleVin == "" || seen[vc.VehicleVin] {
+			if vc == nil {
+				continue
+			}
+			if strict {
+				vc.VehicleVin = validVINCandidate(vc.VehicleVin)
+			}
+			if strict && (!inventoryVINPattern.MatchString(vc.VehicleVin) || seen[vc.VehicleVin]) {
+				return "", fmt.Errorf("missing or duplicate DealerOn VIN on page %d", page)
+			}
+			if vc.VehicleVin == "" || seen[vc.VehicleVin] {
 				continue
 			}
 			seen[vc.VehicleVin] = true
+			if strict && vc.VehicleInTransit && strings.TrimSpace(vc.VehicleStockNumber) == "" {
+				excluded++
+				continue
+			}
+			if strict && (isMissingStockID(vc.VehicleStockNumber) || strings.TrimSpace(vc.VehicleDetailUrl) == "") {
+				return "", fmt.Errorf("missing DealerOn stock or detail URL on page %d", page)
+			}
 			title := strings.Join(strings.Fields(fmt.Sprintf("%d %s %s %s",
 				vc.VehicleYear, vc.VehicleMake, vc.VehicleModel, vc.VehicleTrim)), " ")
 			cards.WriteString(`<div class="dealeron-api-card">`)
@@ -169,15 +200,22 @@ func (s Service) expandDealerOnInventory(ctx context.Context, pageURL, renderedH
 			added++
 		}
 		total += added
-		if added == 0 {
+		if !strict && added == 0 {
 			break
 		}
 	}
+	if strict {
+		if total+excluded != expected || total == 0 {
+			return "", fmt.Errorf("DealerOn returned %d of %d vehicles (%d unstocked in transit)", total+excluded, expected, excluded)
+		}
+		fmt.Fprintf(&cards, `<span class="dealeron-api-total">%d Results</span>`, total)
+		RecordDiagnostic(ctx, model.DiagnosticEvent{Stage: "inventory_feed", URL: pageURL, Count: total, Message: fmt.Sprintf("DealerOn: %d vehicles, %d unstocked in transit", expected, excluded)})
+	}
 	cards.WriteString(`</section>`)
 	if total == 0 {
-		return renderedHTML
+		return renderedHTML, nil
 	}
-	return cards.String()
+	return cards.String(), nil
 }
 
 // fetchDealerOnJSON hits the Cosmos API with a plain Go client. The API has no

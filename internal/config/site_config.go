@@ -14,6 +14,8 @@ import (
 
 type SiteConfig struct {
 	DealerCarSearchGrid bool `yaml:"dealerCarSearchGrid,omitempty" json:"dealerCarSearchGrid,omitempty"`
+	// Require a fresh count and a unique VIN and assigned stock for every importable vehicle.
+	RequireCompleteInventory bool `yaml:"requireCompleteInventory,omitempty" json:"requireCompleteInventory,omitempty"`
 	// Allow a live retry for dynamically protected listings with no synced inventory.
 	LiveOnCacheMiss bool `yaml:"liveOnCacheMiss,omitempty" json:"liveOnCacheMiss,omitempty"`
 	Name       string            `yaml:"name" json:"name"`
@@ -45,7 +47,7 @@ const CRSSite = "crsamerica"
 
 // Legacy caches cannot prove complete pagination or in-transit exclusions.
 func (s SiteConfig) RequiresLiveInventory() bool {
-	return s.VerifiesListing() || s.Name == CRSSite || IsRedRockNewInventory(s.BaseURL) || (s.CarsCommerce != nil && s.CarsCommerce.SkipUnstockedInTransit)
+	return s.RequireCompleteInventory || s.VerifiesListing() || s.Name == CRSSite || IsRedRockNewInventory(s.BaseURL) || (s.CarsCommerce != nil && s.CarsCommerce.SkipUnstockedInTransit)
 }
 
 func (s SiteConfig) VerifiesListing() bool {
