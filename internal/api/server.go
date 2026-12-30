@@ -195,7 +195,7 @@ func (s *Server) handleScrapeOnce(w http.ResponseWriter, r *http.Request) {
 	cacheKey := scrapeOnceRequestKey(r, req)
 	_, frankman := scrape.FrankmanInventoryScope(req.SourceURL)
 	site, siteErr := s.resolveSiteConfig(diagnosticContext, req)
-	if !frankman {
+	if !frankman && sites.ValidateListingTemplate(sites.CacheKeyForSourceURL(req.SourceURL), site) == nil {
         if siteErr == nil && !site.RequiresLiveInventory() && s.serveWindowsInventory(w, r, req) { return }
 		existing, existingErr := s.store.FindByIdempotency(r.Context(), cacheKey)
 		if existingErr == nil {
@@ -275,7 +275,7 @@ func (s *Server) handleScrapeOnceAndResult(w http.ResponseWriter, r *http.Reques
 	cacheKey := scrapeOnceRequestKey(r, req)
 	_, frankman := scrape.FrankmanInventoryScope(req.SourceURL)
 	site, siteErr := s.resolveSiteConfig(diagnosticContext, req)
-	if !frankman {
+	if !frankman && sites.ValidateListingTemplate(sites.CacheKeyForSourceURL(req.SourceURL), site) == nil {
         if siteErr == nil && !site.RequiresLiveInventory() && s.serveWindowsInventory(w, r, req) { return }
 		existing, existingErr := s.store.FindByIdempotency(r.Context(), cacheKey)
 		if existingErr == nil {
@@ -658,7 +658,7 @@ func (s *Server) serveCacheOnlyScrapeOnce(w http.ResponseWriter, r *http.Request
 		if !s.isCacheOnly(sourceURL) {
 			return false
 		}
-		err := fmt.Errorf("Cache-only configuration prevents a fresh inventory pull and current in-transit counts")
+		err := errors.New(template.LiveInventoryConflict())
 		s.reportScrapeActivity(model.ScrapeResult{DealershipID: dealershipID, SourceURL: sourceURL, Status: model.RunStatusFailed, FailureReason: err.Error()}, trigger)
 		writeJSON(w, http.StatusConflict, s.failedDiagnosticResponse("LIVE_INVENTORY_REQUIRED", err, diagnostics, dealershipID, sourceURL))
 		return true
@@ -829,9 +829,15 @@ func (s *Server) handleScrapeRun(w http.ResponseWriter, r *http.Request) {
 	// bot-protected on this host) are served from the synced cache.
 	_, frankman := scrape.FrankmanInventoryScope(req.URL)
 	forceLive := frankman || (req.Options != nil && req.Options.ForceLive != nil && *req.Options.ForceLive)
-	template, _ := s.sites.LoadByName(sites.CacheKeyForSourceURL(req.URL))
+	key := sites.CacheKeyForSourceURL(req.URL)
+	template, _ := s.sites.LoadByName(key)
+	if err := sites.ValidateListingTemplate(key, template); err != nil {
+		runActivity.FailureReason = err.Error()
+		writeJSON(w, http.StatusConflict, runDiagnosticErrorResponse("SITE_CONFIG_NOT_FOUND", err, diagnostics, runActivity.ResultID))
+		return
+	}
 	if !forceLive && template.RequiresLiveInventory() && s.isCacheOnly(req.URL) {
-		err := fmt.Errorf("Cache-only configuration prevents a fresh inventory pull and current in-transit counts")
+		err := errors.New(template.LiveInventoryConflict())
 		runActivity.FailureReason = err.Error()
 		writeJSON(w, http.StatusConflict, runDiagnosticErrorResponse("LIVE_INVENTORY_REQUIRED", err, diagnostics, runActivity.ResultID))
 		return
@@ -967,6 +973,9 @@ func (s *Server) handleScrapeRun(w http.ResponseWriter, r *http.Request) {
 		"itemCount": len(result.Items),
 		"items":     result.Items,
 		"errors":    result.Errors,
+	}
+	if site.VerifiesListing() && result.AdvertisedTotal > 0 && result.AdvertisedTotal == len(result.Items) && len(result.Errors) == 0 {
+		payload["verifiedCount"] = result.AdvertisedTotal
 	}
 	if frankman {
 		payload["verifiedCount"] = len(result.Items)
@@ -1501,7 +1510,7 @@ func isFreshScrapeCache(result model.ScrapeResult, now time.Time) bool {
 }
 
 func isFreshScrapeCacheForSite(result model.ScrapeResult, site config.SiteConfig, now time.Time) bool {
-	// A previous HTML scrape cannot report the current in-transit exclusions.
+	// A previous HTML scrape cannot establish completeness for live-only sources.
 	if site.RequiresLiveInventory() {
 		return false
 	}

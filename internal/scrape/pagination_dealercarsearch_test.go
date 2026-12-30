@@ -2,6 +2,9 @@ package scrape
 
 import (
 	"context"
+	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/drewlesueur/tts-inventory-getter/internal/config"
@@ -58,6 +61,55 @@ func TestScrapeOnce_SynthesizesDealerCarSearchPageURLs(t *testing.T) {
 	for _, it := range res.Items {
 		if it.Mileage != "93,821" {
 			t.Fatalf("expected mileage 93,821 got %q", it.Mileage)
+		}
+	}
+}
+
+type dealerGridPages struct {
+	pages map[string]string
+	requests []string
+}
+
+func (f *dealerGridPages) Fetch(_ context.Context, raw string) (string, error) {
+	f.requests = append(f.requests, raw)
+	return f.pages[raw], nil
+}
+
+func TestDealerGridPageTransitions(t *testing.T) {
+	const base = "https://fiuzamotors.com/newandusedcars?clearall=1"
+	site, err := config.NewLoader("../../configs/sites").LoadByName("url::fiuzamotors.com/newandusedcars")
+	if err != nil { t.Fatal(err) }
+	f := &dealerGridPages{pages:map[string]string{}}
+	var urls []string
+	for page := 1; page <= 8; page++ {
+		raw := base
+		if page > 1 { raw += fmt.Sprintf("&page=%d", page) }
+		urls = append(urls, raw)
+		var html strings.Builder
+		fmt.Fprintf(&html, `<span class="pager-summary">Page: %d of 8 (190 vehicles)</span>
+			<a href="/specials?page=2">Specials</a><a href="?page=1">First</a>`, page)
+		for n := (page-1)*24+1; n <= page*24 && n <= 190; n++ {
+			fmt.Fprintf(&html, `<div class="grid-view-card"><a href="/vdp/%[1]d/car"><h4 class="vehicleTitle">2024 Nissan Sentra</h4></a>
+				<p class="i13r_optVin">VIN: 1HGCM82633A%06[1]d</p><p class="i13r_optStock">Stock #: STK%[1]d</p></div>`, n)
+		}
+		f.pages[raw] = html.String()
+	}
+	svc := Service{Fetcher:f, Extractors:[]Extractor{DOMExtractor{}}}
+	result := svc.ScrapeOnce(context.Background(), base, site)
+	if len(result.Items) != 190 || result.AdvertisedTotal != 190 || len(result.Errors) > 0 || !slices.Equal(f.requests, urls) {
+		t.Fatalf("got %d rows, requests %v, errors %v", len(result.Items), f.requests, result.Errors)
+	}
+	for i, row := range result.Items {
+		if row.VIN != fmt.Sprintf("1HGCM82633A%06d", i+1) || row.StockID != fmt.Sprintf("STK%d", i+1) {
+			t.Fatalf("wrong identity at row %d", i+1)
+		}
+	}
+	last := f.pages[urls[7]]
+	site.ListPage.MaxItems = 1
+	for _, change := range [][2]string{{"190 vehicles","189 vehicles"}, {"000190","000189"}, {"STK190","STK189"}, {"Page: 8","Page: 7"}} {
+		f.pages[urls[7]] = strings.Replace(last, change[0], change[1], 1)
+		if got := svc.ScrapeOnce(context.Background(), base, site); len(got.Items) != 0 || len(got.Errors) == 0 {
+			t.Fatalf("preview accepted invalid final page: %v", change)
 		}
 	}
 }

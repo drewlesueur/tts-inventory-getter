@@ -1,0 +1,8 @@
+name: url::bentonnissan.com/cars/new-inventory
+baseUrl: https://bentonnissan.com/cars/new-inventory
+# Public search-only client setting published on the Motive inventory page.
+motiveSearchKey: "cc3dce06acb2d9fc715bc10c9a624d80"
+listPage:
+    cardSelector: '[data-testid="vehicle-card-ctn"]'
+detailPage:
+    skip: true
