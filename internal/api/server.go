@@ -749,11 +749,14 @@ func hostnameOf(rawURL string) string {
 	return store.HostOf(rawURL)
 }
 
-// cachedInventoryFor looks up synced cache for a URL. The cache is URL-driven,
-// not account-driven: an exact-URL miss falls back to the freshest cache entry
-// on the same host, so www/non-www, http/https, and alternate inventory paths
-// registered by different accounts all hit the same domain-wide cache.
+// cachedInventoryFor checks the synced cache for a source URL. A miss usually
+// falls back to the freshest entry on the same host.
 func (s *Server) cachedInventoryFor(ctx context.Context, rawURL string) (store.CachedInventory, error) {
+	if sites.CacheKeyForSourceURL(rawURL) == config.NorthshoreSite {
+		// Northshore's host also lists Nashville inventory. Resolve the homepage
+		// assignment to Chattanooga and require a cache for that listing.
+		return s.store.GetCachedInventory(ctx, config.InventoryListingURL(rawURL))
+	}
 	cached, err := s.store.GetCachedInventory(ctx, rawURL)
 	if err == nil {
 		return cached, nil

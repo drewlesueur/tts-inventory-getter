@@ -30,6 +30,60 @@ func (blockedFetcher) Fetch(_ context.Context, _ string) (string, error) {
 	return "", errors.New("[curl_cffi] blocked/error status=403 — datadome challenge still present after all bypass strategies")
 }
 
+func TestNorthshoreCacheFallbackUsesChattanoogaListing(t *testing.T) {
+	const homepage = "https://www.northshoreag.com/"
+	const chattanooga = homepage + "chattanooga-inventory.aspx"
+	const nashville = homepage + "nashville-inventory.aspx"
+	for _, tc := range []struct {
+		name, source, cachedURL, stock, wantStock string
+	}{
+		{name: "reject sister lot", source: homepage, cachedURL: nashville, stock: "NASH-1"},
+		{name: "reject legacy homepage snapshot", source: homepage, cachedURL: homepage, stock: "LEGACY-1"},
+		{name: "accept Chattanooga snapshot", source: homepage, cachedURL: chattanooga, stock: "CHAT-1", wantStock: "CHAT-1"},
+		{name: "keep explicit filters", source: chattanooga + "?_make=Ford", cachedURL: chattanooga, stock: "CHAT-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := store.NewMemoryResultStore()
+			if err := st.UpsertCachedInventory(context.Background(), store.CachedInventory{
+				SourceURL: tc.cachedURL,
+				Items:     []model.InventoryItem{{StockID: tc.stock}},
+			}); err != nil {
+				t.Fatalf("seed cache: %v", err)
+			}
+			cfg := config.Config{ServiceKey: "k", RequestBodyLimitMB: 2, RateLimitRPS: 20, RateLimitBurst: 20, DefaultRunTimeoutSec: 5}
+			svc := scrape.Service{Fetcher: alwaysErrFetcher{err: context.DeadlineExceeded}}
+			server := NewServer(cfg, zap.NewNop(), svc, config.NewLoader("../../configs/sites"), st, testMetrics(), nil, nil, nil)
+			forceLive := true
+			body, err := json.Marshal(ScrapeRunRequest{URL: tc.source, Options: &ScrapeOptions{ForceLive: &forceLive}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/v1/scrape/run", bytes.NewReader(body))
+			req.Header.Set("X-Service-Key", "k")
+			w := httptest.NewRecorder()
+			server.Router().ServeHTTP(w, req)
+			var result struct {
+				Source string
+				Items  []model.InventoryItem
+				Errors []model.StructuredError
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if w.Code != http.StatusOK || len(result.Errors) == 0 || result.Errors[0].Code != "SCRAPE_RENDER_FAILED" {
+				t.Fatalf("expected original scrape error, got HTTP %d: %v", w.Code, result.Errors)
+			}
+			if tc.wantStock == "" {
+				if len(result.Items) != 0 || result.Source == "cache_fallback" {
+					t.Fatalf("unexpected fallback %q: %+v", result.Source, result.Items)
+				}
+			} else if result.Source != "cache_fallback" || len(result.Items) != 1 || result.Items[0].StockID != tc.wantStock {
+				t.Fatalf("expected Chattanooga cache, got %q: %+v", result.Source, result.Items)
+			}
+		})
+	}
+}
+
 func TestJJSAdobeScrapeOnceEndpointsAlwaysUseSyncedCache(t *testing.T) {
 	const sourceURL = "https://www.jjsadobeauto.com/cars-for-sale"
 	cfg := config.Config{ServiceKey: "k", RequestBodyLimitMB: 2, RateLimitRPS: 20, RateLimitBurst: 20, DefaultRunTimeoutSec: 30}
