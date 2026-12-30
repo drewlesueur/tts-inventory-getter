@@ -653,12 +653,12 @@ func (s *Server) serveCacheOnlyScrapeOnce(w http.ResponseWriter, r *http.Request
     trigger := "manual"
     if len(triggers) > 0 { trigger = triggers[0] }
 	diagnosticContext, diagnostics := scrape.WithDiagnostics(r.Context())
-	template, _ := s.sites.LoadByName(sites.CacheKeyForSourceURL(sourceURL))
+	template, _ := sites.InventoryTemplate(s.sites, sourceURL)
 	if template.RequiresLiveInventory() {
 		if !s.isCacheOnly(sourceURL) {
 			return false
 		}
-		err := fmt.Errorf("Cache-only configuration prevents a fresh inventory pull and current in-transit counts")
+		err := fmt.Errorf("Cache-only configuration prevents a fresh inventory pull")
 		s.reportScrapeActivity(model.ScrapeResult{DealershipID: dealershipID, SourceURL: sourceURL, Status: model.RunStatusFailed, FailureReason: err.Error()}, trigger)
 		writeJSON(w, http.StatusConflict, s.failedDiagnosticResponse("LIVE_INVENTORY_REQUIRED", err, diagnostics, dealershipID, sourceURL))
 		return true
@@ -829,9 +829,9 @@ func (s *Server) handleScrapeRun(w http.ResponseWriter, r *http.Request) {
 	// bot-protected on this host) are served from the synced cache.
 	_, frankman := scrape.FrankmanInventoryScope(req.URL)
 	forceLive := frankman || (req.Options != nil && req.Options.ForceLive != nil && *req.Options.ForceLive)
-	template, _ := s.sites.LoadByName(sites.CacheKeyForSourceURL(req.URL))
+	template, _ := sites.InventoryTemplate(s.sites, req.URL)
 	if !forceLive && template.RequiresLiveInventory() && s.isCacheOnly(req.URL) {
-		err := fmt.Errorf("Cache-only configuration prevents a fresh inventory pull and current in-transit counts")
+		err := fmt.Errorf("Cache-only configuration prevents a fresh inventory pull")
 		runActivity.FailureReason = err.Error()
 		writeJSON(w, http.StatusConflict, runDiagnosticErrorResponse("LIVE_INVENTORY_REQUIRED", err, diagnostics, runActivity.ResultID))
 		return

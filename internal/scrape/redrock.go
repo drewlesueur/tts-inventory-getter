@@ -40,6 +40,9 @@ const redRockCards = `() => {
 }`
 
 func (s Service) redRockInventory(ctx context.Context, source string, site config.SiteConfig, opts Options) ([]model.InventoryItem, error) {
+	if s.Fetcher != nil {
+		return s.redRockPages(ctx, source, opts)
+	}
 	browser := s.AltBrowser // Chrome in the server, primary browser in the CLI.
 	if browser == nil {
 		browser = s.Browser
@@ -57,22 +60,23 @@ func (s Service) redRockInventory(ctx context.Context, source string, site confi
 	}
 	rows := doc.Find(`[aria-label^="Listing for "]`)
 	var items []model.InventoryItem
-	seen := make(map[string]bool)
+	seen, stocks := map[string]bool{}, map[string]bool{}
 	for _, row := range rows.EachIter() {
 		label, _ := row.Attr("aria-label")
 		_, stock, _ := strings.Cut(label, "stock number ")
+		stock = normalizeStockID(stock)
 		link := row.Find(`a[href^="/inventory/New-"]`).Has("h2").First()
 		path, _ := link.Attr("href")
-		vin := validVINCandidate(path[strings.LastIndex(path, "-")+1:])
+		vin := exactListingVIN(path[strings.LastIndex(path, "-")+1:])
 		title := clean(strings.ReplaceAll(link.Find("h2").First().Text(), "®", ""))
 		price := row.Find(`li[data-pricing-element-id]`).FilterFunction(func(_ int, line *goquery.Selection) bool {
 			return clean(line.Find("span").First().Text()) == "Price"
 		}).First().Find("span").Last().Text()
 		amount := priceAmountRe.FindStringSubmatch(price)
-		if vin == "" || seen[vin] || isMissingStockID(stock) || title == "" || amount == nil {
+		if vin == "" || seen[vin] || stocks[stock] || plausibleStockID(stock) == "" || title == "" || amount == nil {
 			return nil, fmt.Errorf("incomplete or duplicate Red Rock listing for stock %s", stock)
 		}
-		seen[vin] = true
+		seen[vin], stocks[stock] = true, true
 		item := NormalizeItem(source, model.InventoryItem{
 			URL: path, StockID: stock, VIN: vin, Title: title,
 			Price: strings.ReplaceAll(amount[1], ",", ""),

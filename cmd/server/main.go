@@ -269,13 +269,13 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 
 		// Hybrid mode: statically cache-only URLs and URLs auto-flagged as
 		// bot-protected on this host are served from the synced cache.
-		template, _ := siteLoader.LoadByName(sites.CacheKeyForSourceURL(p.URL))
+		template, _ := sites.InventoryTemplate(siteLoader, p.URL)
 		_, useCache := cacheOnly[store.NormalizeURLKey(p.URL)]
 		// Frankman's public feed is a different endpoint from the listing page.
 		// A cached listing-page scrape may contain only a subset of its vehicles.
 		_, frankman := scrape.FrankmanInventoryScope(p.URL)
 		if !frankman && template.RequiresLiveInventory() && useCache {
-			event.Message = "Cache-only configuration prevents a fresh inventory pull and current in-transit counts"
+			event.Message = "Cache-only configuration prevents a fresh inventory pull"
 			return
 		}
 		if !frankman && !useCache && !template.RequiresLiveInventory() {

@@ -1,6 +1,10 @@
 package scrape
 
-import "time"
+import (
+	"time"
+
+	"github.com/drewlesueur/tts-inventory-getter/internal/config"
+)
 
 const (
 	ultimateHTTPTimeout = time.Minute
@@ -14,7 +18,7 @@ const (
 // for this run, without launching a browser or waiting for the shared slot.
 func (s Service) directListingService(name string) Service {
 	switch name {
-	case mountainAutoSite, atlantaSite, mesaSite, choiceAutoSite, ultimateSite:
+	case "redrocknissan", config.CRSSite, mountainAutoSite, atlantaSite, mesaSite, choiceAutoSite, ultimateSite:
 	default:
 		return s
 	}

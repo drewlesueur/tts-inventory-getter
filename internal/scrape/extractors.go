@@ -15,6 +15,19 @@ import (
 	"github.com/drewlesueur/tts-inventory-getter/internal/model"
 )
 
+// CRS also sells vintage vehicles and imports with short chassis numbers.
+// Only accept those from the explicitly labeled VIN cell.
+var crsChassis = regexp.MustCompile(`^[A-Z0-9]{9,16}$`)
+var crsStock = regexp.MustCompile(`(?i)^stock\s*#?\s*:\s*([a-z0-9-]+)$`)
+
+// Require the whole field to be a VIN when comparing structured identities.
+func exactListingVIN(raw string) string {
+	if len(raw) != 17 {
+		return ""
+	}
+	return findVINInText(raw)
+}
+
 type DOMExtractor struct{}
 
 type LoopHTMLExtractor struct{}
@@ -71,7 +84,24 @@ func (d DOMExtractor) Extract(_ context.Context, html, pageURL string, site conf
 		}
 		item.StockID = s.Find(site.ListPage.StockSelector).First().Text()
 		if site.ListPage.VINSelector != "" {
-			item.VIN = findVINInText(s.Find(site.ListPage.VINSelector).First().Text())
+			text := s.Find(site.ListPage.VINSelector).First().Text()
+			if site.Name != config.CRSSite {
+				item.VIN = findVINInText(text)
+			} else {
+				stock := crsStock.FindStringSubmatch(clean(item.StockID))
+				if stock == nil || plausibleStockID(stock[1]) == "" {
+					return
+				}
+				item.StockID = stock[1]
+				raw := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), "VIN:"))
+				item.VIN = exactListingVIN(raw)
+				if crsChassis.MatchString(raw) && strings.ContainsAny(raw, "0123456789") {
+					item.VIN = raw
+				}
+				if item.VIN == "" || item.URL == "" || clean(item.Title) == "" {
+					return
+				}
+			}
 		}
 		item.Price = s.Find(site.ListPage.PriceSelector).First().Text()
 		if site.Name == ultimateSite && strings.EqualFold(clean(item.Price), "sold") {

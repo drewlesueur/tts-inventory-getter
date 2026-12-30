@@ -39,9 +39,11 @@ type CarsCommerceConfig struct {
 	ExcludeConflictingStock bool `yaml:"excludeConflictingStock,omitempty" json:"excludeConflictingStock,omitempty"`
 }
 
-// Cache-only copies have no in-transit counts for this adapter.
+const CRSSite = "crsamerica"
+
+// Legacy caches cannot prove complete pagination or in-transit exclusions.
 func (s SiteConfig) RequiresLiveInventory() bool {
-	return s.CarsCommerce != nil && s.CarsCommerce.SkipUnstockedInTransit
+	return s.Name == CRSSite || IsRedRockNewInventory(s.BaseURL) || (s.CarsCommerce != nil && s.CarsCommerce.SkipUnstockedInTransit)
 }
 
 // InventoryListingURL maps old assignments to their inventory pages. Leave
