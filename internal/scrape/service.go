@@ -362,6 +362,10 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 			if err != nil {
 				continue
 			}
+			if site.Name == config.NorthshoreSite {
+				enriched.Price = allItems[i].Price
+				enriched.VehicleListPrice = allItems[i].VehicleListPrice
+			}
 			allItems[i] = applyItemAliases(NormalizeItem(sourceURL, enriched), opts.DealershipID, opts.SourceURL)
 			reportItemsProgress(opts, "ai_progress", allItems)
 		}

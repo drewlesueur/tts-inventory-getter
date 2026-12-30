@@ -8,7 +8,7 @@ listPage:
     urlSelector: 'h2.ebiz-vdp-title a[href*="/details-"]'
     vinSelector: .vin
     stockSelector: .stock
-    priceSelector: .price-item.active h4
+    priceSelector: '.price-item.active:has(.price-label:contains("Asking Price")) h4'
     mileageSelector: .mileage-units
     imageSelector: img.srp-vehicle-photo
     totalSelector: '#page-title h1'

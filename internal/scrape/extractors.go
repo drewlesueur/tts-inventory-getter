@@ -107,7 +107,10 @@ func (d DOMExtractor) Extract(_ context.Context, html, pageURL string, site conf
 		if site.Name == ultimateSite && strings.EqualFold(clean(item.Price), "sold") {
 			return
 		}
-		if strings.EqualFold(clean(item.Price), "today's price") || strings.EqualFold(clean(item.Price), "todays price") || !priceAmountRe.MatchString(item.Price) {
+		if site.Name == config.NorthshoreSite {
+			// The card description can include the original MSRP.
+			item.Price = extractBestPriceText(item.Price)
+		} else if strings.EqualFold(clean(item.Price), "today's price") || strings.EqualFold(clean(item.Price), "todays price") || !priceAmountRe.MatchString(item.Price) {
 			if p := extractBestPriceText(s.Text()); p != "" {
 				item.Price = p
 			}
