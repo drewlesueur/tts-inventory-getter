@@ -561,3 +561,37 @@ func TestAutoSenseProtectedCacheMiss(t *testing.T) {
 		})
 	}
 }
+
+func TestServerListingCacheScope(t *testing.T) {
+	for _, source := range []string{"https://cardomemi.com/inventory", "https://garagemahalmotors.com/inventory"} {
+		st := store.NewMemoryResultStore()
+		if err := st.FlagProtectedURL(t.Context(), store.ProtectedURL{SourceURL: source}); err != nil {
+			t.Fatal(err)
+		}
+		server := NewServer(config.Config{}, zap.NewNop(), scrape.Service{}, config.NewLoader(t.TempDir()), st, testMetrics(), nil, nil, nil)
+		if err := st.UpsertCachedInventory(t.Context(), store.CachedInventory{
+			SourceURL: source+"?page=2", UpdatedAt: time.Now(), Items: []model.InventoryItem{{StockID: "partial"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := server.cachedInventoryFor(t.Context(), source); !errors.Is(err, store.ErrNotFound) {
+			t.Fatal("a single page must never substitute for the complete URL")
+		}
+		if server.shouldServeFromCache(t.Context(), source) {
+			t.Fatalf("stale protected flag masks adapter for %s", source)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/v1/scrape/once", nil)
+		input := ScrapeOnceRequest{DealershipID: "dealer", SourceURL: source}
+		fullKey := scrapeOnceRequestKey(req, input)
+		if fullKey == scrapeOnceCacheKey(input.DealershipID, source) {
+			t.Fatal("legacy first-page cache can mask complete result")
+		}
+		input.Options = &ScrapeOptions{MaxItems: 1}
+		if fullKey == scrapeOnceRequestKey(req, input) {
+			t.Fatal("limited preview shares full cache")
+		}
+		if scrape.ServerListingHost(source+"?page=2") != "" {
+			t.Fatal("explicit page intercepted by full inventory adapter")
+		}
+	}
+}

@@ -271,6 +271,7 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 		// bot-protected on this host are served from the synced cache.
 		template, _ := siteLoader.LoadByName(sites.CacheKeyForSourceURL(p.URL))
 		_, useCache := cacheOnly[store.NormalizeURLKey(p.URL)]
+		serverListing := scrape.ServerListingHost(p.URL) != ""
 		// Frankman's public feed is a different endpoint from the listing page.
 		// A cached listing-page scrape may contain only a subset of its vehicles.
 		_, frankman := scrape.FrankmanInventoryScope(p.URL)
@@ -278,7 +279,7 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 			event.Message = "Cache-only configuration prevents a fresh inventory pull and current in-transit counts"
 			return
 		}
-		if !frankman && !useCache && !template.RequiresLiveInventory() {
+		if !frankman && !useCache && !template.RequiresLiveInventory() && !serverListing {
 			if flagged, ferr := resultStore.IsProtectedURL(context.Background(), p.URL); ferr == nil && flagged {
 				useCache = true
 			}
@@ -343,7 +344,7 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 
             // Hybrid mode: bot-blocked -> flag for cache-first and fall back to
 			// any synced cache instead of upserting an empty result.
-			if len(res.Items) == 0 && !site.RequiresLiveInventory() && scrape.IsBotProtectionFailure(res.Errors) {
+			if len(res.Items) == 0 && !site.RequiresLiveInventory() && !serverListing && scrape.IsBotProtectionFailure(res.Errors) {
 				if ferr := resultStore.FlagProtectedURL(context.Background(), store.ProtectedURL{SourceURL: p.URL, Reason: "bot-blocked in scheduled job"}); ferr == nil {
 					logger.Info("url flagged as bot-protected by scheduled job", zap.String("job", jobName), zap.String("url", p.URL))
 				}
@@ -378,7 +379,7 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 			Items:        res.Items,
 			Errors:       res.Errors,
 		}
-		if template.RequiresLiveInventory() && event.Status == "failed" {
+		if (template.RequiresLiveInventory() || serverListing) && event.Status == "failed" {
 			record.Status = model.RunStatusFailed
 			record.FailureReason = scrape.DiagnosticText(event.Message)
 		} else if len(res.Errors) > 0 {

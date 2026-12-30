@@ -143,6 +143,9 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 		diagnostics.Add(model.DiagnosticEvent{Stage: "inventory_feed", Method: "frankman", URL: sourceURL, Count: len(items)})
 		return RunResult{Items: items, FrankmanValidUntil: deadline}
 	}
+	if host := ServerListingHost(sourceURL); host != "" {
+		return s.scrapeServerListings(ctx, sourceURL, host, site.ListPage.MaxItems, opts)
+	}
 	if config.IsCarvinATXInventoryURL(sourceURL) {
 		return s.scrapeCarvinATX(ctx, sourceURL, site, opts)
 	}

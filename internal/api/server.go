@@ -721,6 +721,10 @@ func (s *Server) shouldServeFromCache(ctx context.Context, rawURL string) bool {
 	if s.isCacheOnly(rawURL) {
 		return true
 	}
+	// An earlier generic scrape may have flagged the host or synced only page one.
+	if scrape.ServerListingHost(rawURL) != "" {
+		return false
+	}
 	protected, err := s.store.IsProtectedURL(ctx, rawURL)
 	if err != nil {
 		s.logger.Warn("protected url lookup failed", zap.String("url", rawURL), zap.Error(err))
@@ -758,7 +762,7 @@ func (s *Server) cachedInventoryFor(ctx context.Context, rawURL string) (store.C
 	if err == nil {
 		return cached, nil
 	}
-	if !errors.Is(err, store.ErrNotFound) {
+	if !errors.Is(err, store.ErrNotFound) || scrape.ServerListingHost(rawURL) != "" {
 		return store.CachedInventory{}, err
 	}
 	if cached, herr := s.store.GetCachedInventoryByHost(ctx, hostnameOf(rawURL)); herr == nil {
@@ -934,7 +938,7 @@ func (s *Server) handleScrapeRun(w http.ResponseWriter, r *http.Request) {
 
 	// Hybrid mode: a failed live scrape never returns empty when a synced cache
 	// exists. Bot-blocked failures additionally flag the URL for cache-first.
-	if len(result.Items) == 0 && !frankman && !site.RequiresLiveInventory() {
+	if len(result.Items) == 0 && !frankman && !site.RequiresLiveInventory() && scrape.ServerListingHost(req.URL) == "" {
 		if isBotProtectionFailure(result.Errors) {
 			s.flagProtected(r.Context(), req.URL, firstErrorMessage(result.Errors))
 		}
@@ -1465,6 +1469,11 @@ func scrapeOnceRequestKey(r *http.Request, req ScrapeOnceRequest) string {
 	// Keep exact-page requests separate from legacy host-wide results.
 	if r.Header.Get("X-TTS-Exact-Inventory-Page") == "1" {
 		key = "scrape-once-exact|" + req.DealershipID + "|" + store.NormalizeURLKey(req.SourceURL)
+	}
+
+	// Do not reuse a previous generic first-page result for these adapters.
+	if scrape.ServerListingHost(req.SourceURL) != "" {
+		key = "server-listings-v1|" + key
 	}
 
 	// A successful preview must never replace a full scrape or another limit.
