@@ -3,6 +3,7 @@ package scrape
 import (
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"net/url"
 	"regexp"
@@ -17,15 +18,23 @@ import (
 // ServerListingHost selects the adapter only for a complete, unfiltered listing.
 func ServerListingHost(raw string) string {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Fragment != "" || u.ForceQuery || u.RawQuery != "" ||
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Fragment != "" || u.ForceQuery ||
 		strings.TrimSuffix(u.EscapedPath(), "/") != "/inventory" {
 		return ""
 	}
-	switch host := strings.ToLower(u.Host); host {
-	case "cardomemi.com", "garagemahalmotors.com":
-		return host
+	host := strings.ToLower(u.Host)
+	if host != "cardomemi.com" && host != "garagemahalmotors.com" {
+		return ""
 	}
-	return ""
+	if u.RawQuery != "" {
+		// Only the saved default sort is equivalent to the unfiltered listing.
+		const sortOnly = `{"sortBy":{"option":{"label":"Year","value":"make_year","type":"value"},"direction":"desc"},"appliedFilters":{}}`
+		values, err := url.ParseQuery(u.RawQuery)
+		if host != "cardomemi.com" || err != nil || len(values) != 1 || len(values["filters"]) != 1 || values.Get("filters") != sortOnly {
+			return ""
+		}
+	}
+	return host
 }
 
 func (s Service) scrapeServerListings(ctx context.Context, source, host string, limit int, opts Options) RunResult {
@@ -34,7 +43,7 @@ func (s Service) scrapeServerListings(ctx context.Context, source, host string, 
 	if s.Fetcher == nil {
 		err = fmt.Errorf("listing fetcher unavailable")
 	} else if host == "cardomemi.com" {
-		items, err = s.carDomeListings(ctx, source, opts)
+		items, err = s.directListingService(host).carDomeListings(ctx, source, opts)
 	} else {
 		items, err = s.garageMahalListings(ctx, source, opts)
 	}
@@ -144,7 +153,43 @@ func (s Service) garageMahalListings(ctx context.Context, source string, opts Op
 	return items, nil
 }
 
-var carDomeCounts = regexp.MustCompile(`"totalHits":([0-9]+),"pageCount":([0-9]+),"firstPage":([0-9]+)`)
+const carDomeSitemap = "https://cardomemi.com/sitemap.xml"
+
+func validateCarDomeSitemap(body string, items []model.InventoryItem) error {
+	var sitemap struct {
+		XMLName xml.Name `xml:"urlset"`
+		Locations []string `xml:"url>loc"`
+	}
+	if err := xml.Unmarshal([]byte(body), &sitemap); err != nil {
+		return fmt.Errorf("CarDome sitemap: %w", err)
+	}
+	remaining := make(map[string]bool, len(items))
+	for _, item := range items {
+		remaining[item.VIN] = true
+	}
+	for _, loc := range sitemap.Locations {
+		if slug, ok := strings.CutPrefix(strings.TrimSpace(loc), "https://cardomemi.com/inventory/"); ok {
+			vin := slug[strings.LastIndex(slug, "-")+1:]
+			if !remaining[vin] || strings.ContainsAny(slug, "/?#") {
+				return fmt.Errorf("unexpected or duplicate CarDome sitemap vehicle")
+			}
+			delete(remaining, vin)
+		}
+	}
+	if len(remaining) != 0 {
+		return fmt.Errorf("CarDome sitemap missing %d listing VINs", len(remaining))
+	}
+	return nil
+}
+
+func waitCarDome(ctx context.Context) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(10 * time.Second):
+		return nil
+	}
+}
 
 type carDomeVehicle struct {
 	VIN, Make, Model, Engine, Transmission, Drivetrain string
@@ -162,15 +207,12 @@ func (s Service) carDomeListings(ctx context.Context, source string, opts Option
 	var items []model.InventoryItem
 	total, pages := 0, 0
 	for page := 1; ; page++ {
-		pageURL := strings.TrimSuffix(source, "#")
+		pageURL := source
 		if page > 1 {
-			// Bursts of page requests cause the site to return a challenge instead of inventory.
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(7 * time.Second):
+			if err := waitCarDome(ctx); err != nil {
+				return nil, err
 			}
-			pageURL = fmt.Sprintf("%s?page=%d", pageURL, page)
+			pageURL = fmt.Sprintf("https://cardomemi.com/inventory?page=%d", page)
 		}
 		body, err := s.Fetcher.Fetch(ctx, pageURL)
 		if err != nil {
@@ -183,24 +225,12 @@ func (s Service) carDomeListings(ctx context.Context, source string, opts Option
 		if strings.Contains(doc.Find("title").Text(), "Checking your browser") {
 			return nil, fmt.Errorf("CarDome page %d returned a browser challenge", page)
 		}
-		var flight strings.Builder
-		doc.Find("script").Each(func(_ int, script *goquery.Selection) {
-			data, ok := strings.CutPrefix(script.Text(), "self.__next_f.push([1,")
-			var chunk string
-			if ok && json.NewDecoder(strings.NewReader(data)).Decode(&chunk) == nil {
-				flight.WriteString(chunk)
-			}
-		})
-		counts := carDomeCounts.FindStringSubmatch(flight.String())
-		_, data, found := strings.Cut(flight.String(), `{"vehicles":`)
-		var cars []carDomeVehicle
-		if !found || counts == nil || counts[3] != strconv.Itoa(page) ||
-			json.NewDecoder(strings.NewReader(data)).Decode(&cars) != nil || len(cars) == 0 {
-			return nil, fmt.Errorf("CarDome page %d missing listing data", page)
+		cars, hits, count, err := rideMotivePage[carDomeVehicle](doc, page)
+		if err != nil {
+			return nil, fmt.Errorf("CarDome: %w", err)
 		}
 		if page == 1 {
-			total, _ = strconv.Atoi(counts[1])
-			pages, _ = strconv.Atoi(counts[2])
+			total, pages = hits, count
 		}
 		// The public next-page link is independent of the embedded totals.
 		// Never treat a page that still advertises more results as final.
@@ -208,7 +238,7 @@ func (s Service) carDomeListings(ctx context.Context, source string, opts Option
 			return nil, fmt.Errorf("CarDome page %d inconsistent next page", page)
 		}
 		rows := doc.Find("table tbody tr")
-		if counts[1] != strconv.Itoa(total) || counts[2] != strconv.Itoa(pages) || pages < page ||
+		if hits != total || count != pages ||
 			rows.Length() != len(cars) || len(items)+len(cars) > total {
 			return nil, fmt.Errorf("CarDome page %d inconsistent listing counts", page)
 		}
@@ -239,6 +269,16 @@ func (s Service) carDomeListings(ctx context.Context, source string, opts Option
 	}
 	if len(items) != total {
 		return nil, fmt.Errorf("CarDome returned %d of %d listings", len(items), total)
+	}
+	if err := waitCarDome(ctx); err != nil {
+		return nil, err
+	}
+	body, err := s.Fetcher.Fetch(ctx, carDomeSitemap)
+	if err != nil {
+		return nil, fmt.Errorf("CarDome sitemap: %w", err)
+	}
+	if err := validateCarDomeSitemap(body, items); err != nil {
+		return nil, err
 	}
 	return items, nil
 }

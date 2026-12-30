@@ -595,3 +595,46 @@ func TestServerListingCacheScope(t *testing.T) {
 		}
 	}
 }
+
+func TestCompleteListingsIgnoreLegacyCaches(t *testing.T) {
+	ctx := context.Background()
+	for _, source := range []string{"https://crsamerica.com/inventory", "https://redrocknissan.com/cars/new-vehicles", "https://cardomemi.com/inventory"} {
+		t.Run(source, func(t *testing.T) {
+			const dealer = "fixture"
+			loader := config.NewLoader(t.TempDir())
+			key := sites.CacheKeyForSourceURL(source)
+			loader.Cache(key, config.SiteConfig{Name: key, BaseURL: source, ListPage: config.ListPageConfig{CardSelector: "li"}})
+			st := store.NewMemoryResultStore()
+			stale := []model.InventoryItem{{StockID: "stale-stock", VIN: "1HGCM82633A000007"}}
+			if err := st.UpsertResult(ctx, model.ScrapeResult{
+				ResultID: "old", DealershipID: dealer, SourceURL: source, Items: stale,
+				Status: model.RunStatusSuccess, FinishedAt: time.Now(), IdempotencyKey: scrapeOnceCacheKey(dealer, source),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.FlagProtectedURL(ctx, store.ProtectedURL{SourceURL: source}); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.UpsertCachedInventory(ctx, store.CachedInventory{
+				SourceURL: source, Items: stale, UpdatedAt: time.Now().Add(-72*time.Hour),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			cfg := config.Config{ServiceKey: "fixture", ScrapeMaxAttempts: 1, DefaultRunTimeoutSec: 10,
+				RequestBodyLimitMB: 2, RateLimitRPS: 20, RateLimitBurst: 20}
+			server := NewServer(cfg, zap.NewNop(), scrape.Service{Fetcher: blockedFetcher{}}, loader, st, testMetrics(), nil, nil, nil)
+			req := httptest.NewRequest(http.MethodPost, "/v1/scrape/once-and-result",
+				strings.NewReader(`{"dealershipId":"fixture","sourceUrl":"`+source+`"}`))
+			req.Header.Set("X-Service-Key", cfg.ServiceKey)
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			server.Router().ServeHTTP(w, req)
+			var reply struct { Result model.ScrapeResult }
+			if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &reply) != nil ||
+				reply.Result.Status != model.RunStatusFailed || len(reply.Result.Items) != 0 ||
+				!strings.Contains(reply.Result.FailureReason, "blocked") {
+				t.Fatalf("expected a live failure without cache fallback, got %d: %.300s", w.Code, w.Body.String())
+			}
+		})
+	}
+}

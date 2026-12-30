@@ -53,7 +53,7 @@ func (r Resolver) Resolve(ctx context.Context, dealershipID, sourceURL string) (
 		return config.SiteConfig{Name: "carvinatx", BaseURL: sourceURL}, nil
 	}
 	urlKey := cacheKeyForSourceURL(sourceURL)
-	if site, err := r.Loader.LoadByName(urlKey); err == nil {
+	if site, err := InventoryTemplate(r.Loader, sourceURL); err == nil {
 		// A persisted site template is user-managed configuration, not transient
 		// discovery output. Keep using it until it is explicitly updated/deleted.
 		return site, nil
@@ -131,4 +131,26 @@ func cacheKeyForSourceURL(sourceURL string) string {
 
 func CacheKeyForSourceURL(sourceURL string) string {
 	return cacheKeyForSourceURL(sourceURL)
+}
+
+// Resolve these listings before consulting persisted discovery. The old
+// templates select navigation lists and can also affect cache routing.
+func InventoryTemplate(loader config.Loader, source string) (config.SiteConfig, error) {
+	if config.IsRedRockNewInventory(source) {
+		return config.SiteConfig{Name: "redrocknissan", BaseURL: source}, nil
+	}
+	key := CacheKeyForSourceURL(source)
+	if strings.TrimSuffix(source, "/") == "https://crsamerica.com/inventory" {
+		site := config.SiteConfig{Name: config.CRSSite, BaseURL: source}
+		site.ListPage = config.ListPageConfig{
+			CardSelector: ".i08r-invBox", TitleSelector: ".i08r_vehicleTitle",
+			URLSelector: ".i08r_vehicleTitle a[href^='/vdp/']",
+			VINSelector: ".i08r_optVin", StockSelector: ".i08r_optStock",
+			PriceSelector: ".i08r_priceWrap .price-2", MileageSelector: ".i08r_optMileage",
+			ImageSelector: "img.i08r_mainImg", TotalSelector: ".pager-summary",
+		}
+		site.DetailPage.Skip = true
+		return site, nil
+	}
+	return loader.LoadByName(key)
 }

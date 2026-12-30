@@ -146,6 +146,13 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 	if host := ServerListingHost(sourceURL); host != "" {
 		return s.scrapeServerListings(ctx, sourceURL, host, site.ListPage.MaxItems, opts)
 	}
+	if config.IsRedRockNewInventory(sourceURL) {
+		items, err := s.redRockInventory(ctx, sourceURL, site, opts)
+		if err != nil {
+			return RunResult{Errors: []model.StructuredError{{Code: "INCOMPLETE_INVENTORY", Message: err.Error()}}}
+		}
+		return RunResult{Items: limitIndexItems(items, site.ListPage.MaxItems), AdvertisedTotal: len(items)}
+	}
 	if config.IsCarvinATXInventoryURL(sourceURL) {
 		return s.scrapeCarvinATX(ctx, sourceURL, site, opts)
 	}
@@ -163,6 +170,11 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 	}
 	sourceURL = config.InventoryListingURL(sourceURL)
 	s = s.directListingService(site.Name)
+	if site.Name == config.CRSSite {
+		// A regex fallback can synthesize stock from a VIN even when the
+		// dealer stock cell is absent. Only use explicitly labeled cards.
+		s.Extractors = []Extractor{DOMExtractor{}}
+	}
 	firstHTML, renderErr := s.fetchListHTML(ctx, sourceURL, site, opts.BrowserStrategy, cookies)
 	if renderErr != nil {
 		reportProgress(opts, "render_failed", 0)
@@ -171,6 +183,10 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 	reportProgress(opts, "list_fetched", countCards(firstHTML, site.ListPage.CardSelector))
 	detectedTotal, advertisedTotal := detectInventoryTotals(firstHTML, site)
 	effectiveMaxItems := effectiveMaxItems(site.ListPage.MaxItems, detectedTotal)
+	if site.Name == config.CRSSite {
+		// Compare the entire result with the pager before accepting it.
+		effectiveMaxItems = 0
+	}
 	if s.Logger != nil {
 		s.Logger.Info("scrape pagination baseline",
 			zap.String("sourceUrl", sourceURL),
@@ -185,6 +201,11 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 	pages, pageErrs := s.collectPaginatedHTML(ctx, sourceURL, firstHTML, site, effectiveMaxItems, opts.BrowserStrategy, optsWithCookies)
     diagnostics.Add(model.DiagnosticEvent{Stage:"pagination",URL:sourceURL,Count:len(pages),Message:fmt.Sprintf("detectedTotal=%d; effectiveMaxItems=%d; paginationErrors=%d",detectedTotal,effectiveMaxItems,len(pageErrs))})
 	reportProgress(opts, "pages_collected", countCollectedCards(pages, site.ListPage.CardSelector))
+	if site.Name == config.CRSSite {
+		if err := validateCRSPages(pages, site, advertisedTotal); err != nil {
+			return RunResult{Errors: append(pageErrs, model.StructuredError{Code: "INCOMPLETE_INVENTORY", Message: err.Error()}), AdvertisedTotal: advertisedTotal}
+		}
+	}
 
 	allItems := make([]model.InventoryItem, 0)
 	errs := make([]model.StructuredError, 0, len(pageErrs))
@@ -307,6 +328,20 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 		}
 	}
 	allItems, invalidCount := filterInvalidInventoryItems(allItems, site.Name)
+	if site.Name == config.CRSSite {
+		stocks, vins, listings := map[string]bool{}, map[string]bool{}, map[string]bool{}
+		for _, item := range allItems {
+			stocks[item.StockID] = true
+			vins[item.VIN] = true
+			listings[item.URL] = true
+		}
+		if advertisedTotal == 0 || len(errs) != 0 || len(allItems) != advertisedTotal ||
+			len(stocks) != advertisedTotal || len(vins) != advertisedTotal || len(listings) != advertisedTotal {
+			msg := fmt.Sprintf("CRS inventory incomplete: expected %d vehicles, received %d rows with %d distinct stocks, %d VINs and %d listings", advertisedTotal, len(allItems), len(stocks), len(vins), len(listings))
+			return RunResult{Errors: append(errs, model.StructuredError{Code: "INCOMPLETE_INVENTORY", Message: msg}), AdvertisedTotal: advertisedTotal}
+		}
+		allItems = limitIndexItems(allItems, site.ListPage.MaxItems)
+	}
 	RecordDiagnostic(ctx,model.DiagnosticEvent{Stage:"validation",URL:sourceURL,Count:len(allItems),Message:fmt.Sprintf("accepted=%d; rejected=%d",len(allItems),invalidCount)})
     if invalidCount > 0 {
 		errs = append(errs, model.StructuredError{
@@ -847,6 +882,14 @@ func detectInventoryTotals(html string, site config.SiteConfig) (detected, adver
 	for _, selector := range selectors {
 		if selector != "" {
 			label := strings.TrimSpace(doc.Find(selector).First().Text())
+			if site.Name == config.CRSSite {
+				m := dealerCarSearchTotal.FindStringSubmatch(label)
+				if m == nil {
+					return 0, 0
+				}
+				total := parsePositiveInt(strings.ReplaceAll(m[3], ",", ""))
+				return total, total
+			}
 			if m := selectedResultsTotalRe.FindStringSubmatch(label); m != nil {
 				n := parsePositiveInt(strings.ReplaceAll(m[1], ",", ""))
 				return n, n
@@ -899,6 +942,15 @@ func extractNextPageURLs(pageURL, html string, site config.SiteConfig) []string 
 	doc, err := goquery.NewDocumentFromReader(strings.NewReader(html))
 	if err != nil {
 		return nil
+	}
+	if site.Name == config.CRSSite {
+		// Only the first pager is needed to enumerate every page. Ignore
+		// unrelated links and avoid expanding an unbounded pager.
+		m := dealerCarSearchTotal.FindStringSubmatch(strings.TrimSpace(doc.Find(site.ListPage.TotalSelector).First().Text()))
+		if m == nil || m[1] != "1" || parsePositiveInt(m[2]) > 200 {
+			return nil
+		}
+		return extractDealerCarSearchPageURLs(pageURL, doc)
 	}
 	if site.Name == mesaSite {
 		// Locale switchers carry the same page and lot parameters. Only
@@ -1053,6 +1105,35 @@ func extractNextPageURLs(pageURL, html string, site config.SiteConfig) []string 
 		out = append(out, next)
 	}
 	return out
+}
+
+var dealerCarSearchTotal = regexp.MustCompile(`(?i)^page:\s*(\d+)\s+of\s+(\d+)\s*\(([0-9,]+) vehicles?\)$`)
+
+// Check every pager and count raw cards before deduplication. Otherwise a
+// repeated card or a changing result set can hide a missing vehicle.
+func validateCRSPages(pages []scrapedPageHTML, site config.SiteConfig, total int) error {
+	cards := 0
+	for i, page := range pages {
+		doc, err := goquery.NewDocumentFromReader(strings.NewReader(page.html))
+		if err != nil {
+			return err
+		}
+		label := strings.TrimSpace(doc.Find(site.ListPage.TotalSelector).First().Text())
+		m := dealerCarSearchTotal.FindStringSubmatch(label)
+		if m == nil || parsePositiveInt(m[1]) != i+1 || parsePositiveInt(m[2]) != len(pages) ||
+			parsePositiveInt(strings.ReplaceAll(m[3], ",", "")) != total {
+			return fmt.Errorf("inconsistent CRS inventory pagination on page %d", i+1)
+		}
+		count := doc.Find(site.ListPage.CardSelector).Length()
+		if count == 0 {
+			return fmt.Errorf("CRS inventory page %d returned no vehicle cards", i+1)
+		}
+		cards += count
+	}
+	if total == 0 || cards != total {
+		return fmt.Errorf("expected %d CRS vehicles, found %d cards", total, cards)
+	}
+	return nil
 }
 
 // No anchoring \b on either side: goquery .Text() concatenates sibling nodes
