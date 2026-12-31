@@ -103,6 +103,7 @@ func (c *CookieStore) Len() int {
 type Service struct {
 	Browser            Browser
 	AltBrowser         Browser
+	NorthshoreBrowser  Browser
 	Fetcher            Fetcher
 	DetailFetcher      DetailFetcher
 	BatchDetailFetcher *BatchDetailFetcher
@@ -122,6 +123,10 @@ func (s Service) ScrapeOnce(ctx context.Context, sourceURL string, site config.S
 }
 
 func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, site config.SiteConfig, opts Options) (result RunResult) {
+	if site.Name == config.NorthshoreSite {
+		s = s.northshoreService()
+		opts.BrowserStrategy = "chromium"
+	}
     ctx, diagnostics := WithDiagnostics(ctx)
     started := time.Now()
     diagnostics.Add(model.DiagnosticEvent{Stage:"configuration", Method:opts.BrowserStrategy, URL:sourceURL, Message:fmt.Sprintf("site=%s; cardSelector=%s; maxPages=%d; maxItems=%d; detailsSkipped=%t; batchDetails=%t; inlineDetails=%t; enrichment=%t",site.Name,site.ListPage.CardSelector,site.ListPage.Pagination.MaxPages,site.ListPage.MaxItems,site.DetailPage.Skip,s.BatchDetailFetcher!=nil,s.DetailFetcher!=nil,opts.EnableAIEnrichment)})
@@ -675,7 +680,11 @@ func (s Service) fetchListHTML(ctx context.Context, pageURL string, site config.
 				// absent, continue to a real browser so the inventory can hydrate.
 				if site.ListPage.CardSelector == "" || cardCount > 0 {
 					if s.Logger != nil {
-						s.Logger.Info("list html source", zap.String("url", pageURL), zap.String("source", "curl_camoufox"), zap.Int("cardCount", cardCount))
+						fetchSource := "curl_camoufox"
+						if site.Name == config.NorthshoreSite {
+							fetchSource = "go_http"
+						}
+						s.Logger.Info("list html source", zap.String("url", pageURL), zap.String("source", fetchSource), zap.Int("cardCount", cardCount))
 					}
 					return h, nil
 				}
