@@ -45,6 +45,8 @@ type CarsCommerceConfig struct {
 
 const CRSSite = "crsamerica"
 
+const NorthshoreSite = "url::www.northshoreag.com/chattanooga-inventory.aspx"
+
 // Legacy caches cannot prove complete pagination or in-transit exclusions.
 func (s SiteConfig) RequiresLiveInventory() bool {
 	return s.RequireCompleteInventory || s.VerifiesListing() || s.Name == CRSSite || IsRedRockNewInventory(s.BaseURL) || (s.CarsCommerce != nil && s.CarsCommerce.SkipUnstockedInTransit)
@@ -117,6 +119,8 @@ func InventoryListingURL(raw string) string {
 		return "https://choiceautout.com/listing/"
 	case "www.ultimatepowersportsaz.com":
 		return "https://www.ultimatepowersportsaz.com/?showall=true"
+	case "www.northshoreag.com":
+		return "https://www.northshoreag.com/chattanooga-inventory.aspx"
 	}
 	return raw
 }

@@ -1,0 +1,22 @@
+name: url::www.northshoreag.com/chattanooga-inventory.aspx
+baseUrl: https://www.northshoreag.com/chattanooga-inventory.aspx
+listPage:
+    waitSelectors:
+        - '#srp-vehicle-list .ebiz-viewport-item[vin-number]'
+    cardSelector: '#srp-vehicle-list .ebiz-viewport-item[vin-number]'
+    titleSelector: h2.ebiz-vdp-title
+    urlSelector: 'h2.ebiz-vdp-title a[href*="/details-"]'
+    vinSelector: .vin
+    stockSelector: .stock
+    priceSelector: '.price-item.active:has(.price-label:contains("Asking Price")) h4'
+    mileageSelector: .mileage-units
+    imageSelector: img.srp-vehicle-photo
+    totalSelector: '#page-title h1'
+    pagination:
+        nextSelector: 'a[title="Next Page"][href]'
+        maxPages: 50
+detailPage:
+    imageSelectors:
+        - .gallery img
+        - img[data-src]
+        - img[src*='vehicle']

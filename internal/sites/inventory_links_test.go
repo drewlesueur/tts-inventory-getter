@@ -14,6 +14,8 @@ func TestInventoryAssignmentsResolveToDealerTemplates(t *testing.T) {
 		"https://www.ultimatepowersportsaz.com/?utm_source=google&utm_campaign=gbp",
 		"https://atlantausedcarsinc.com/inventory?clearall=1",
 		"https://mountainautoslc.com/inventory",
+		"https://www.northshoreag.com/",
+		"https://www.northshoreag.com/chattanooga-inventory.aspx",
 	} {
 		key := CacheKeyForSourceURL(original)
 		site, err := loader.LoadByName(key)
@@ -25,8 +27,13 @@ func TestInventoryAssignmentsResolveToDealerTemplates(t *testing.T) {
 	if CacheKeyForSourceURL(other) == CacheKeyForSourceURL("https://www.cactusjacksauto.com/locations/mesa/") {
 		t.Fatal("Mesa template used for Chandler")
 	}
-	const filtered = "https://www.ultimatepowersportsaz.com/?make=toyota"
-	if config.InventoryListingURL(filtered) != filtered {
-		t.Fatal("overrode explicit inventory filter")
+	for _, filtered := range []string{
+		"https://www.ultimatepowersportsaz.com/?make=toyota",
+		"https://www.northshoreag.com/inventory.aspx?_location=13828",
+		"https://www.northshoreag.com/nashville-inventory.aspx",
+	} {
+		if config.InventoryListingURL(filtered) != filtered {
+			t.Errorf("overrode explicit inventory search %s", filtered)
+		}
 	}
 }
