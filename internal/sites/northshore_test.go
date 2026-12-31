@@ -11,6 +11,22 @@ import (
 	"github.com/drewlesueur/tts-inventory-getter/internal/scrape"
 )
 
+type northshoreHTTPFixture struct{ listingPages }
+
+func (f northshoreHTTPFixture) FetchWithCookie(ctx context.Context, url, _ string) (string, error) {
+	return f.Fetch(ctx, url)
+}
+
+type northshoreBrowserFixture struct {
+	pages listingPages
+	urls  []string
+}
+
+func (b *northshoreBrowserFixture) Render(ctx context.Context, url string, _ config.SiteConfig) (string, error) {
+	b.urls = append(b.urls, url)
+	return b.pages.Fetch(ctx, url)
+}
+
 func TestNorthshoreInventory(t *testing.T) {
 	const source = "https://www.northshoreag.com/"
 	const listing = source + "chattanooga-inventory.aspx"
@@ -38,24 +54,31 @@ func TestNorthshoreInventory(t *testing.T) {
 	}
 	pages := listingPages{
 		listing:                                 first,
-		next:                                    last,
+		next:                                    "<html>Response without inventory cards</html>",
 		source + "details-2024-acura-2565.html": `<p>Original MSRP $51,000</p>`,
 	}
+	browser := &northshoreBrowserFixture{pages: listingPages{next: last}}
+	python := &scrape.CurlFetcher{Fallback: northshoreHTTPFixture{pages}}
 	enrichment := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"output":[{"content":[{"type":"output_text","text":"{\"color\":\"Blue\",\"price\":\"$51,000\",\"vehicleListPrice\":\"$51,000\"}"}]}]}`)
 	}))
 	defer enrichment.Close()
 	service := scrape.Service{
-		Fetcher:       pages,
-		DetailFetcher: scrape.HTMLDetailFetcher{Fetcher: pages},
-		AIEnricher:    &scrape.AIEnricher{APIKey: "fixture", BaseURL: enrichment.URL, Client: enrichment.Client()},
+		NorthshoreBrowser:  browser,
+		Fetcher:            python,
+		DetailFetcher:      scrape.HTMLDetailFetcher{Fetcher: python},
+		BatchDetailFetcher: &scrape.BatchDetailFetcher{},
+		AIEnricher:         &scrape.AIEnricher{APIKey: "fixture", BaseURL: enrichment.URL, Client: enrichment.Client()},
 		Extractors: []scrape.Extractor{
 			scrape.LoopHTMLExtractor{}, scrape.DOMExtractor{}, scrape.NextDataExtractor{}, scrape.RegexExtractor{},
 		},
 	}
-	result := service.ScrapeOnceWithOptions(ctx, source, site, scrape.Options{EnableAIEnrichment: true})
+	result := service.ScrapeOnceWithOptions(ctx, source, site, scrape.Options{BrowserStrategy: "playwright_first", EnableAIEnrichment: true})
 	if len(result.Errors) > 0 || result.AdvertisedTotal != 2 || len(result.Items) != 2 {
 		t.Fatalf("expected two Northshore vehicles, got %d of %d: %v", len(result.Items), result.AdvertisedTotal, result.Errors)
+	}
+	if len(browser.urls) != 1 || browser.urls[0] != next {
+		t.Fatalf("expected only page two to use Chromium, got %v", browser.urls)
 	}
 	item := result.Items[0]
 	if item.VIN != "19UUB6F5XRA001909" || item.StockID != "2694" || item.Price != "$37,181" ||
@@ -70,7 +93,7 @@ func TestNorthshoreInventory(t *testing.T) {
 	if len(preview.Errors) > 0 || len(preview.Items) != 1 || preview.AdvertisedTotal != 2 {
 		t.Fatalf("preview must still verify both pages: %d of %d, %v", len(preview.Items), preview.AdvertisedTotal, preview.Errors)
 	}
-	pages[next] = `<div class="pagination-control"><ul><li class="active">1</li></ul></div>` + first
+	browser.pages[next] = `<div class="pagination-control"><ul><li class="active">1</li></ul></div>` + first
 	partial := service.ScrapeOnce(ctx, source, site)
 	if len(partial.Items) != 0 || len(partial.Errors) != 2 ||
 		partial.Errors[0].Code != "PAGINATION_FETCH_FAILED" || partial.Errors[1].Code != "INCOMPLETE_INVENTORY" {

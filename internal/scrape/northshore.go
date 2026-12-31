@@ -11,6 +11,33 @@ import (
 
 var northshoreTotal = regexp.MustCompile(`(?i)^([0-9][0-9,]*)\s+(?:used\s+|new\s+)?vehicles?\s+for sale\b`)
 
+// Northshore's paginated results render in Chromium. Keep the Python launchers
+// out of this run so a Firefox driver crash cannot block the fallback.
+func (s Service) northshoreService() Service {
+	if fetcher, ok := s.Fetcher.(*CurlFetcher); ok {
+		s.Fetcher = fetcher.Fallback
+		if s.Fetcher == nil {
+			s.Fetcher = NewHTTPFetcher()
+		}
+	}
+	browser := s.NorthshoreBrowser
+	if browser == nil {
+		browser = s.AltBrowser
+	}
+	if browser == nil {
+		browser = s.Browser
+	}
+	s.Browser = browser
+	s.AltBrowser = nil
+	s.BatchDetailFetcher = nil
+	if detail, ok := s.DetailFetcher.(HTMLDetailFetcher); ok {
+		detail.Fetcher = s.Fetcher
+		detail.Browser = browser
+		s.DetailFetcher = detail
+	}
+	return s
+}
+
 func northshoreListingPrice(card *goquery.Selection, askingPrice string) string {
 	// The site renders availability in the price block without an Asking Price label.
 	for _, heading := range card.Find(".price-item.active h4").EachIter() {

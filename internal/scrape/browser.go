@@ -34,9 +34,13 @@ func chromeBrowserErrorf(format string, args ...any) {
 }
 
 func NewChromeBrowser(headless bool) (*ChromeBrowser, context.CancelFunc) {
+	return NewChromeBrowserWithPath(headless, detectChromeExecPath())
+}
+
+func NewChromeBrowserWithPath(headless bool, executable string) (*ChromeBrowser, context.CancelFunc) {
 	opts := append([]chromedp.ExecAllocatorOption(nil), chromedp.DefaultExecAllocatorOptions[:]...)
-	if p := detectChromeExecPath(); p != "" {
-		opts = append(opts, chromedp.ExecPath(p))
+	if executable != "" {
+		opts = append(opts, chromedp.ExecPath(executable))
 	}
 	if headless {
 		opts = append(opts, chromedp.Headless, chromedp.DisableGPU)

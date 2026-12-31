@@ -93,9 +93,16 @@ func main() {
 	}
 
 	imageSizes := scrape.NewImageSizeCache()
+	var northshoreBrowser scrape.Browser
+	if cfg.NorthshoreChromeBin != "" {
+		browser, closeBrowser := scrape.NewChromeBrowserWithPath(cfg.Headless, cfg.NorthshoreChromeBin)
+		defer closeBrowser()
+		northshoreBrowser = browser
+	}
 	scraper := scrape.Service{
 		Browser:            playwrightBrowser,
 		AltBrowser:         rodBrowser,
+		NorthshoreBrowser:  northshoreBrowser,
 		Fetcher:            activeFetcher,
 		DetailFetcher:      scrape.HTMLDetailFetcher{Fetcher: activeFetcher, Browser: rodBrowser, ImageSizes: imageSizes},
 		BatchDetailFetcher: batchDetailFetcher,

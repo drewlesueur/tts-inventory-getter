@@ -73,6 +73,7 @@ type Config struct {
 	InventoryAPIBaseURL        string
 	ErrorLogPath               string
 	Headless                   bool
+	NorthshoreChromeBin        string
 	AllowMainDBWrite           bool
 	EnableCodexDiscovery       bool
 	OpenAIAPIKey               string
@@ -124,6 +125,7 @@ func Load() (Config, error) {
 		InventoryAPIBaseURL:        viper.GetString("INVENTORY_API_BASE_URL"),
 		ErrorLogPath:               viper.GetString("ERROR_LOG_PATH"),
 		Headless:                   viper.GetBool("CHROME_HEADLESS"),
+		NorthshoreChromeBin:        strings.TrimSpace(viper.GetString("NORTHSHORE_CHROME_BIN")),
 		AllowMainDBWrite:           viper.GetBool("ALLOW_MAIN_DB_WRITE"),
 		EnableCodexDiscovery:       viper.GetBool("ENABLE_CODEX_DISCOVERY"),
 		OpenAIAPIKey:               viper.GetString("OPENAI_API_KEY"),
