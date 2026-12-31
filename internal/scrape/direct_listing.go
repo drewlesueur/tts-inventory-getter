@@ -18,7 +18,7 @@ const (
 // for this run, without launching a browser or waiting for the shared slot.
 func (s Service) directListingService(name string) Service {
 	switch name {
-	case "redrocknissan", config.CRSSite, mountainAutoSite, atlantaSite, mesaSite, choiceAutoSite, ultimateSite:
+	case "cardomemi.com", "redrocknissan", config.CRSSite, mountainAutoSite, atlantaSite, mesaSite, choiceAutoSite, ultimateSite:
 	default:
 		return s
 	}

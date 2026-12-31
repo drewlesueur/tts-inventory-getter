@@ -14,7 +14,33 @@ import (
 // Each public page carries a Vehicle ItemList and the search state used to
 // render it. Match both by VIN and stock. Offer.price can include conditional
 // incentives, so use the displayed functional price, leaving inquiries blank.
-var redRockPaging = regexp.MustCompile(`"totalHits":([0-9]+),"pageCount":([0-9]+),"firstPage":([0-9]+),"loadedThroughPage":([0-9]+)`)
+var rideMotivePaging = regexp.MustCompile(`"totalHits":([0-9]+),"pageCount":([0-9]+),"firstPage":([0-9]+),"loadedThroughPage":([0-9]+)`)
+
+// RideMotive embeds the page boundaries and vehicles in Next.js response chunks.
+func rideMotivePage[T any](doc *goquery.Document, page int) ([]T, int, int, error) {
+	var state strings.Builder
+	for _, script := range doc.Find("script").EachIter() {
+		raw, ok := strings.CutPrefix(script.Text(), "self.__next_f.push([1,")
+		var chunk string
+		if ok && json.NewDecoder(strings.NewReader(raw)).Decode(&chunk) == nil {
+			state.WriteString(chunk)
+		}
+	}
+	m := rideMotivePaging.FindStringSubmatch(state.String())
+	if m == nil || parsePositiveInt(m[3]) != page || parsePositiveInt(m[4]) != page {
+		return nil, 0, 0, fmt.Errorf("missing RideMotive inventory pagination on page %d", page)
+	}
+	total, pages := parsePositiveInt(m[1]), parsePositiveInt(m[2])
+	if pages < 1 || pages > 100 || total < pages || pages < page {
+		return nil, 0, 0, fmt.Errorf("invalid RideMotive inventory totals")
+	}
+	var rows []T
+	_, raw, ok := strings.Cut(state.String(), `"vehicles":`)
+	if !ok || json.NewDecoder(strings.NewReader(raw)).Decode(&rows) != nil || len(rows) == 0 {
+		return nil, 0, 0, fmt.Errorf("missing RideMotive search results on page %d", page)
+	}
+	return rows, total, pages, nil
+}
 
 func (s Service) redRockPages(ctx context.Context, source string, opts Options) ([]model.InventoryItem, error) {
 	fetcher := s.directListingService("redrocknissan").Fetcher
@@ -34,32 +60,19 @@ func (s Service) redRockPages(ctx context.Context, source string, opts Options) 
 		if err != nil {
 			return nil, err
 		}
-		var state strings.Builder
-		for _, script := range doc.Find("script").EachIter() {
-			raw, ok := strings.CutPrefix(script.Text(), "self.__next_f.push([1,")
-			var chunk string
-			if ok && json.NewDecoder(strings.NewReader(raw)).Decode(&chunk) == nil {
-				state.WriteString(chunk)
-			}
-		}
-		m := redRockPaging.FindStringSubmatch(state.String())
-		if m == nil || parsePositiveInt(m[3]) != page || parsePositiveInt(m[4]) != page {
-			return nil, fmt.Errorf("missing Red Rock inventory pagination on page %d", page)
-		}
-		if page == 1 {
-			total, pages = parsePositiveInt(m[1]), parsePositiveInt(m[2])
-		}
-		if pages < 1 || pages > 100 || total < pages || total != parsePositiveInt(m[1]) || pages != parsePositiveInt(m[2]) {
-			return nil, fmt.Errorf("inconsistent Red Rock inventory totals")
-		}
-		var rows []struct {
+		type vehicle struct {
 			VIN string
 			Stock string `json:"stock_number"`
 			Price int `json:"functional_price"`
 		}
-		_, raw, ok := strings.Cut(state.String(), `"vehicles":`)
-		if !ok || json.NewDecoder(strings.NewReader(raw)).Decode(&rows) != nil || len(rows) == 0 {
-			return nil, fmt.Errorf("missing Red Rock search results on page %d", page)
+		rows, hits, count, err := rideMotivePage[vehicle](doc, page)
+		if err != nil {
+			return nil, err
+		}
+		if page == 1 {
+			total, pages = hits, count
+		} else if total != hits || pages != count {
+			return nil, fmt.Errorf("inconsistent Red Rock inventory totals")
 		}
 		type vehicleList struct {
 			Type string `json:"@type"`

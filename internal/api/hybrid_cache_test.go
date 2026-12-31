@@ -616,9 +616,43 @@ func TestAutoSenseProtectedCacheMiss(t *testing.T) {
 	}
 }
 
+func TestServerListingCacheScope(t *testing.T) {
+	for _, source := range []string{"https://cardomemi.com/inventory", "https://garagemahalmotors.com/inventory"} {
+		st := store.NewMemoryResultStore()
+		if err := st.FlagProtectedURL(t.Context(), store.ProtectedURL{SourceURL: source}); err != nil {
+			t.Fatal(err)
+		}
+		server := NewServer(config.Config{}, zap.NewNop(), scrape.Service{}, config.NewLoader(t.TempDir()), st, testMetrics(), nil, nil, nil)
+		if err := st.UpsertCachedInventory(t.Context(), store.CachedInventory{
+			SourceURL: source+"?page=2", UpdatedAt: time.Now(), Items: []model.InventoryItem{{StockID: "partial"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := server.cachedInventoryFor(t.Context(), source); !errors.Is(err, store.ErrNotFound) {
+			t.Fatal("a single page must never substitute for the complete URL")
+		}
+		if server.shouldServeFromCache(t.Context(), source) {
+			t.Fatalf("stale protected flag masks adapter for %s", source)
+		}
+		req := httptest.NewRequest(http.MethodPost, "/v1/scrape/once", nil)
+		input := ScrapeOnceRequest{DealershipID: "dealer", SourceURL: source}
+		fullKey := scrapeOnceRequestKey(req, input)
+		if fullKey == scrapeOnceCacheKey(input.DealershipID, source) {
+			t.Fatal("legacy first-page cache can mask complete result")
+		}
+		input.Options = &ScrapeOptions{MaxItems: 1}
+		if fullKey == scrapeOnceRequestKey(req, input) {
+			t.Fatal("limited preview shares full cache")
+		}
+		if scrape.ServerListingHost(source+"?page=2") != "" {
+			t.Fatal("explicit page intercepted by full inventory adapter")
+		}
+	}
+}
+
 func TestCompleteListingsIgnoreLegacyCaches(t *testing.T) {
 	ctx := context.Background()
-	for _, source := range []string{"https://crsamerica.com/inventory", "https://redrocknissan.com/cars/new-vehicles"} {
+	for _, source := range []string{"https://crsamerica.com/inventory", "https://redrocknissan.com/cars/new-vehicles", "https://cardomemi.com/inventory"} {
 		t.Run(source, func(t *testing.T) {
 			const dealer = "fixture"
 			loader := config.NewLoader(t.TempDir())
@@ -654,6 +688,43 @@ func TestCompleteListingsIgnoreLegacyCaches(t *testing.T) {
 				reply.Result.Status != model.RunStatusFailed || len(reply.Result.Items) != 0 ||
 				!strings.Contains(reply.Result.FailureReason, "blocked") {
 				t.Fatalf("expected a live failure without cache fallback, got %d: %.300s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+func TestCompleteInventoryRejectsUnverifiedCache(t *testing.T) {
+	ctx := context.Background()
+	loader := config.NewLoader("../../configs/sites")
+	cfg := config.Config{ServiceKey: "fixture-key", RequestBodyLimitMB: 2, RateLimitRPS: 30, RateLimitBurst: 30, DefaultRunTimeoutSec: 10}
+	for _, source := range []string{
+		"https://www.jnautosales.com/used-vehicles-huntington-ut",
+		"https://www.seacoastmazda.com/searchnew.aspx",
+	} {
+		t.Run(source, func(t *testing.T) {
+			site, err := loader.LoadByName(sites.CacheKeyForSourceURL(source))
+			if err != nil { t.Fatal(err) }
+			items := []model.InventoryItem{{StockID: "stale-stock", VIN: "JM1BPAAL4V1918063"}}
+			now := time.Now()
+			if isFreshScrapeCacheForSite(model.ScrapeResult{Status: model.RunStatusSuccess, Items: items, FinishedAt: now}, site, now) {
+				t.Fatal("a cached row does not establish listing completeness")
+			}
+			st := store.NewMemoryResultStore()
+			if err := st.FlagProtectedURL(ctx, store.ProtectedURL{SourceURL: source}); err != nil { t.Fatal(err) }
+			if err := st.UpsertCachedInventory(ctx, store.CachedInventory{SourceURL: source, Items: items, UpdatedAt: now}); err != nil { t.Fatal(err) }
+			server := NewServer(cfg, zap.NewNop(), scrape.Service{Fetcher: blockedFetcher{}}, loader, st, testMetrics(), nil, nil, nil)
+			req := httptest.NewRequest(http.MethodPost, "/v1/scrape/run", strings.NewReader(`{"url":"`+source+`"}`))
+			req.Header.Set("X-Service-Key", cfg.ServiceKey)
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			server.Router().ServeHTTP(w, req)
+			var result struct {
+				Items []model.InventoryItem
+				Errors []model.StructuredError
+			}
+			if json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Items) != 0 || len(result.Errors) == 0 ||
+				!strings.Contains(result.Errors[0].Message, "403") {
+				t.Fatalf("expected the access failure without cached vehicles, got %s", w.Body.String())
 			}
 		})
 	}

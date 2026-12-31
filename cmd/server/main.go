@@ -246,6 +246,24 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 			continue
 		}
 
+		key := sites.CacheKeyForSourceURL(p.URL)
+		template, _ := sites.InventoryTemplate(siteLoader, p.URL)
+		templateErr := sites.ValidateListingTemplate(key, template)
+		_, useCache := cacheOnly[store.NormalizeURLKey(p.URL)]
+		if templateErr == nil && template.VerifiesListing() && p.ReconcileScheduledInventory && !useCache {
+			// TapToSign records both phases and rechecks the configured source.
+			// Never fall back to an unchecked upsert after a failed verification.
+			ctx, cancel := context.WithTimeout(context.Background(), 11*time.Minute)
+			total, removed, err := invClient.ReconcileScheduledInventory(ctx, p.AccountID, p.DealershipID)
+			cancel()
+			if err != nil {
+				logger.Error("Scheduled inventory reconciliation failed", zap.String("dealershipId", p.DealershipID), zap.Error(err))
+			} else {
+				logger.Info("Scheduled inventory reconciled", zap.String("dealershipId", p.DealershipID), zap.Int("total", total), zap.Int("removed", removed))
+			}
+			continue
+		}
+
         func() {
         event := inventoryapi.Activity{ID: uuid.NewString(), Phase: "scrape", Trigger: "scheduled", Status: "failed", SourceURL: p.URL, StartedAt: time.Now().UTC().Format(time.RFC3339Nano), Message: "Scrape did not complete"}
         diagnosticContext, diagnostics := scrape.WithDiagnostics(context.Background())
@@ -265,20 +283,25 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
         defer func() {
             if err := invClient.ReportActivity(p.DealershipID, p.AccountID, event); err != nil { logger.Warn("scheduled scrape activity report failed", zap.Error(err)) }
         }()
+		if templateErr != nil {
+			event.Message = templateErr.Error()
+			return
+		}
 		var res scrape.RunResult
 
 		// Hybrid mode: statically cache-only URLs and URLs auto-flagged as
 		// bot-protected on this host are served from the synced cache.
-		template, _ := sites.InventoryTemplate(siteLoader, p.URL)
-		_, useCache := cacheOnly[store.NormalizeURLKey(p.URL)]
+		listingHost := scrape.ServerListingHost(p.URL)
+		serverListing := listingHost != ""
+		requireLive := template.RequiresLiveInventory() || listingHost == "cardomemi.com"
 		// Frankman's public feed is a different endpoint from the listing page.
 		// A cached listing-page scrape may contain only a subset of its vehicles.
 		_, frankman := scrape.FrankmanInventoryScope(p.URL)
-		if !frankman && template.RequiresLiveInventory() && useCache {
-			event.Message = "Cache-only configuration prevents a fresh inventory pull"
+		if !frankman && requireLive && useCache {
+			event.Message = template.LiveInventoryConflict()
 			return
 		}
-		if !frankman && !useCache && !template.RequiresLiveInventory() {
+		if !frankman && !useCache && !template.RequiresLiveInventory() && !serverListing {
 			if flagged, ferr := resultStore.IsProtectedURL(context.Background(), p.URL); ferr == nil && flagged {
 				useCache = true
 			}
@@ -297,7 +320,7 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 			}
 			event.Status = "success"
 			event.Message = ""
-		} else if desktop, ok := store.WindowsInventory(diagnosticContext, resultStore, p.DealershipID, p.URL, maxAge); ok && !template.RequiresLiveInventory() {
+		} else if desktop, ok := store.WindowsInventory(diagnosticContext, resultStore, p.DealershipID, p.URL, maxAge); ok && !requireLive {
             res = scrape.RunResult{Items: desktop.Items}
             observedAt = desktop.UpdatedAt
             event.Status = "cached"
@@ -329,6 +352,10 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 			}
 
 			runCtx, runCancel := context.WithTimeout(diagnosticContext, cfg.DefaultRunTimeout())
+			// A preview limit must not truncate a scheduled import.
+			if site.VerifiesListing() {
+				site.ListPage.MaxItems = 0
+			}
 			res = scraper.ScrapeOnceWithOptions(runCtx, p.URL, site, scrape.Options{
 				DealershipID:       p.DealershipID,
 				SourceURL:          p.URL,
@@ -343,7 +370,7 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 
             // Hybrid mode: bot-blocked -> flag for cache-first and fall back to
 			// any synced cache instead of upserting an empty result.
-			if len(res.Items) == 0 && !site.RequiresLiveInventory() && scrape.IsBotProtectionFailure(res.Errors) {
+			if len(res.Items) == 0 && !site.RequiresLiveInventory() && !serverListing && scrape.IsBotProtectionFailure(res.Errors) {
 				if ferr := resultStore.FlagProtectedURL(context.Background(), store.ProtectedURL{SourceURL: p.URL, Reason: "bot-blocked in scheduled job"}); ferr == nil {
 					logger.Info("url flagged as bot-protected by scheduled job", zap.String("job", jobName), zap.String("url", p.URL))
 				}
@@ -379,7 +406,7 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 			Errors:       res.Errors,
 		}
 		// A failed scrape with no rows is not a partial import.
-		if event.Status == "failed" && (template.RequiresLiveInventory() || len(res.Errors) > 0) {
+		if event.Status == "failed" && (template.RequiresLiveInventory() || serverListing || len(res.Errors) > 0) {
 			record.Status = model.RunStatusFailed
 			record.FailureReason = scrape.DiagnosticText(event.Message)
 		} else if len(res.Errors) > 0 {
@@ -390,6 +417,9 @@ func scrapeAllPages(logger *zap.Logger, cfg config.Config, scraper scrape.Servic
 		}
 
 		recorded=true
+		if template.VerifiesListing() && (len(res.Errors) != 0 || len(res.Items) == 0 || len(res.Items) != res.AdvertisedTotal) {
+			return
+		}
         out = append(out, scrapedPage{page: p, observedAt: observedAt, items: res.Items,resultID:record.ResultID,diagnostics:diagnostics,frankmanValidUntil:res.FrankmanValidUntil})
         }()
 	}

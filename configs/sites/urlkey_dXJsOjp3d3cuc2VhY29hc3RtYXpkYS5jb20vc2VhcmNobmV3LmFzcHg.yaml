@@ -1,0 +1,17 @@
+name: url::www.seacoastmazda.com/searchnew.aspx
+baseUrl: https://www.seacoastmazda.com/searchnew.aspx
+requireCompleteInventory: true
+# DealerOn Cosmos supplies both identities on the paginated API cards.
+listPage:
+    cardSelector: .dealeron-api-card
+    titleSelector: .dealeron-api-title
+    urlSelector: a.dealeron-api-url
+    stockSelector: .dealeron-api-stock
+    priceSelector: .dealeron-api-price
+    mileageSelector: .dealeron-api-mileage
+    imageSelector: img.dealeron-api-image
+    totalSelector: .dealeron-api-total
+    pagination:
+        maxPages: 1
+detailPage:
+    skip: true

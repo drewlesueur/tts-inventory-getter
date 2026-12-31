@@ -143,6 +143,9 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 		diagnostics.Add(model.DiagnosticEvent{Stage: "inventory_feed", Method: "frankman", URL: sourceURL, Count: len(items)})
 		return RunResult{Items: items, FrankmanValidUntil: deadline}
 	}
+	if host := ServerListingHost(sourceURL); host != "" {
+		return s.scrapeServerListings(ctx, sourceURL, host, site.ListPage.MaxItems, opts)
+	}
 	if config.IsRedRockNewInventory(sourceURL) {
 		items, err := s.redRockInventory(ctx, sourceURL, site, opts)
 		if err != nil {
@@ -152,6 +155,9 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 	}
 	if config.IsCarvinATXInventoryURL(sourceURL) {
 		return s.scrapeCarvinATX(ctx, sourceURL, site, opts)
+	}
+	if site.MotiveSearchKey != "" {
+		return scrapeBentonNew(ctx, sourceURL, site, opts)
 	}
 	if site.CarsCommerce != nil {
 		return scrapeCarsCommerce(ctx, sourceURL, site, opts)
@@ -180,7 +186,7 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 	reportProgress(opts, "list_fetched", countCards(firstHTML, site.ListPage.CardSelector))
 	detectedTotal, advertisedTotal := detectInventoryTotals(firstHTML, site)
 	effectiveMaxItems := effectiveMaxItems(site.ListPage.MaxItems, detectedTotal)
-	if site.Name == config.CRSSite || site.Name == config.NorthshoreSite {
+	if site.Name == config.CRSSite || site.Name == config.NorthshoreSite || site.DealerCarSearchGrid {
 		// Validate the entire listing before applying a preview limit.
 		effectiveMaxItems = 0
 	}
@@ -197,7 +203,24 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 	optsWithCookies.Cookies = cookies
 	pages, pageErrs := s.collectPaginatedHTML(ctx, sourceURL, firstHTML, site, effectiveMaxItems, opts.BrowserStrategy, optsWithCookies)
     diagnostics.Add(model.DiagnosticEvent{Stage:"pagination",URL:sourceURL,Count:len(pages),Message:fmt.Sprintf("detectedTotal=%d; effectiveMaxItems=%d; paginationErrors=%d",detectedTotal,effectiveMaxItems,len(pageErrs))})
-	reportProgress(opts, "pages_collected", countCollectedCards(pages, site.ListPage.CardSelector))
+	cardCount := countCollectedCards(pages, site.ListPage.CardSelector)
+	reportProgress(opts, "pages_collected", cardCount)
+	// The extraction limit below can hide extra cards when the first page's
+	// count is stale. Check the complete listing before applying that limit.
+	if site.RequireCompleteInventory {
+		if advertisedTotal <= 0 || cardCount != advertisedTotal {
+			pageErrs = append(pageErrs, model.StructuredError{Code: "INCOMPLETE_INVENTORY", Message: fmt.Sprintf("found %d listing cards, expected %d", cardCount, advertisedTotal)})
+		}
+		for _, page := range pages[1:] {
+			if _, n := detectInventoryTotals(page.html, site); n > 0 && n != advertisedTotal {
+				pageErrs = append(pageErrs, model.StructuredError{Code: "INCOMPLETE_INVENTORY", Message: "inventory count changed during pagination", ItemURL: page.url})
+				break
+			}
+		}
+		if len(pageErrs) > 0 {
+			return RunResult{Errors: pageErrs, AdvertisedTotal: advertisedTotal}
+		}
+	}
 	if site.Name == config.CRSSite {
 		if err := validateCRSPages(pages, site, advertisedTotal); err != nil {
 			return RunResult{Errors: append(pageErrs, model.StructuredError{Code: "INCOMPLETE_INVENTORY", Message: err.Error()}), AdvertisedTotal: advertisedTotal}
@@ -207,6 +230,18 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 	allItems := make([]model.InventoryItem, 0)
 	errs := make([]model.StructuredError, 0, len(pageErrs))
 	errs = append(errs, pageErrs...)
+	var expectedGrid map[string]string
+	if site.DealerCarSearchGrid {
+		if len(pageErrs) != 0 {
+			return RunResult{Errors: pageErrs}
+		}
+		var err error
+		expectedGrid, err = gridIdentities(pages, site)
+		if err != nil {
+			return RunResult{Errors: []model.StructuredError{{Code: "INCOMPLETE_INVENTORY", Message: err.Error()}}}
+		}
+		advertisedTotal = len(expectedGrid)
+	}
 	var expectedGoliathDetails int
 	for _, page := range pages {
 		// These single-page templates have an authoritative inventory index.
@@ -376,8 +411,41 @@ func (s Service) ScrapeOnceWithOptions(ctx context.Context, sourceURL string, si
 	if len(allItems) == 0 {
 		errs = append(errs, model.StructuredError{Code: "NO_ITEMS", Message: fmt.Sprintf("no inventory found for %s", sourceURL)})
 	}
+	if site.DealerCarSearchGrid {
+		if len(errs) != 0 || !matchesGrid(allItems, expectedGrid) {
+			return RunResult{Errors: append(errs, model.StructuredError{Code: "INCOMPLETE_INVENTORY", Message: "extracted vehicles do not match DealerCarSearch listings"})}
+		}
+		allItems = limitIndexItems(allItems, site.ListPage.MaxItems)
+	}
+	if site.RequireCompleteInventory {
+		if err := validateCompleteInventory(allItems, advertisedTotal); err != nil || len(errs) > 0 {
+			if err != nil {
+				errs = append(errs, model.StructuredError{Code: "INCOMPLETE_INVENTORY", Message: err.Error()})
+			}
+			return RunResult{Errors: errs, AdvertisedTotal: advertisedTotal}
+		}
+	}
 	reportItemsProgress(opts, "completed", allItems)
 	return RunResult{Items: allItems, Errors: errs, AdvertisedTotal: advertisedTotal}
+}
+
+var inventoryVINPattern = regexp.MustCompile(`^[A-HJ-NPR-Z0-9]{17}$`)
+var inventoryStockSeparators = regexp.MustCompile(`[^A-Z0-9]`)
+
+func validateCompleteInventory(items []model.InventoryItem, expected int) error {
+	if expected <= 0 || len(items) != expected {
+		return fmt.Errorf("extracted %d vehicles, expected %d", len(items), expected)
+	}
+	vins, stocks := map[string]bool{}, map[string]bool{}
+	for _, item := range items {
+		vin := validVINCandidate(item.VIN)
+		stock := inventoryStockSeparators.ReplaceAllString(normalizeStockID(item.StockID), "")
+		if vin == "" || !inventoryVINPattern.MatchString(vin) || vins[vin] || stock == "" || stock == "NULL" || isMissingStockID(stock) || stock == vin || stocks[stock] || item.URL == "" {
+			return fmt.Errorf("missing or conflicting inventory identity")
+		}
+		vins[vin], stocks[stock] = true, true
+	}
+	return nil
 }
 
 // filterInvalidInventoryItems prevents navigation, sorting, and filter controls
@@ -598,7 +666,8 @@ func (s Service) fetchListHTML(ctx context.Context, pageURL string, site config.
 				h = expandSpaceAutoInventory(ctx, pageURL, h)
 				h = expandDealerDotComInventory(ctx, pageURL, h)
 				h = s.expandTeamVelocityInventory(ctx, pageURL, h, site)
-				h = s.expandDealerOnInventory(ctx, pageURL, h)
+				h, err = s.expandDealerOnInventory(ctx, pageURL, h, site.RequireCompleteInventory)
+				if err != nil { return "", err }
 				h = s.expandDealerSyncInventory(ctx, pageURL, h)
 				cardCount := countCards(h, site.ListPage.CardSelector)
 				// A successful HTTP response can still be only the server-rendered shell
@@ -670,7 +739,8 @@ func (s Service) fetchListHTML(ctx context.Context, pageURL string, site config.
 		source = "browser"
 		html = expandIMotorInventory(ctx, pageURL, html)
 		html = s.expandTeamVelocityInventory(ctx, pageURL, html, site)
-		html = s.expandDealerOnInventory(ctx, pageURL, html)
+		html, err = s.expandDealerOnInventory(ctx, pageURL, html, site.RequireCompleteInventory)
+		if err != nil { return "", err }
 		html = s.expandDealerSyncInventory(ctx, pageURL, html)
 		if b == primary && secondary != nil && site.ListPage.CardSelector != "" && countCards(html, site.ListPage.CardSelector) < 2 {
 			continue
@@ -703,6 +773,9 @@ func (s Service) fetchListHTML(ctx context.Context, pageURL string, site config.
 	}
 	if renderErr != nil {
 		return "", renderErr
+	}
+	if site.RequireCompleteInventory && site.ListPage.CardSelector == ".dealeron-api-card" && source != "browser" {
+		return s.expandDealerOnInventory(ctx, pageURL, html, true)
 	}
 	// Space Auto markers live in the served HTML, so this applies to the plain
 	// fetch path too — unlike the iMotor hook, which only sees browser output.
@@ -752,7 +825,7 @@ func (s Service) collectPaginatedHTML(ctx context.Context, sourceURL, firstHTML 
 	for idx < len(pages) && len(pages) < maxPages {
 		cur := pages[idx]
 		nextURLs := extractNextPageURLs(cur.url, cur.html, site)
-		if len(nextURLs) == 0 {
+		if len(nextURLs) == 0 && !site.DealerCarSearchGrid {
 			nextURLs = inferDealerSyncFallbackURLs(cur.url, cur.html, maxPages-len(pages))
 		}
 		if s.Logger != nil {
@@ -809,6 +882,8 @@ func (s Service) collectPaginatedHTML(ctx context.Context, sourceURL, firstHTML 
 				s.Logger.Info("pagination page collected", zap.String("nextUrl", nextURL), zap.Int("pagesCollected", len(pages)))
 			}
 		}
+		// The grid's first summary enumerates every remaining page.
+		if site.DealerCarSearchGrid { break }
 		idx++
 	}
 	return pages, errs
@@ -862,6 +937,8 @@ func effectiveMaxItems(configMax, detectedTotal int) int {
 var inventoryTotalTextRe = regexp.MustCompile(`(?i)(?:\d+\s*[-–—]\s*\d+\s+of\s+|total\s+)([0-9][0-9,]{0,8})\s*(?:vehicles?|cars?|results?|inventory|listings?)?`)
 var inventoryAvailableTextRe = regexp.MustCompile(`(?i)\b([0-9][0-9,]{0,8})\s+(?:vehicles?|cars?|results?|listings?)\s+available\b`)
 
+var selectedCountRe = regexp.MustCompile(`(?i)^([0-9][0-9,]{0,8})\s+results?$`)
+
 // Team Velocity labels the total "Results: 158 Vehicles". Only trust this
 // form inside a configured total selector, never in arbitrary page text.
 var selectedResultsTotalRe = regexp.MustCompile(`(?i)^results:\s*([0-9][0-9,]{0,8})\s+vehicles?$`)
@@ -909,6 +986,12 @@ func detectInventoryTotals(html string, site config.SiteConfig) (detected, adver
 				}
 				total := parsePositiveInt(strings.ReplaceAll(m[3], ",", ""))
 				return total, total
+			}
+			if site.RequireCompleteInventory {
+				m := selectedCountRe.FindStringSubmatch(label)
+				if m == nil { return 0, 0 }
+				n := parsePositiveInt(strings.ReplaceAll(m[1], ",", ""))
+				return n, n
 			}
 			if m := selectedResultsTotalRe.FindStringSubmatch(label); m != nil {
 				n := parsePositiveInt(strings.ReplaceAll(m[1], ",", ""))
@@ -973,6 +1056,10 @@ func extractNextPageURLs(pageURL, html string, site config.SiteConfig) []string 
 		if m == nil || m[1] != "1" || parsePositiveInt(m[2]) > 200 {
 			return nil
 		}
+		return extractDealerCarSearchPageURLs(pageURL, doc)
+	}
+	if site.DealerCarSearchGrid {
+		// Unrelated links and last-page back links may also contain ?page=.
 		return extractDealerCarSearchPageURLs(pageURL, doc)
 	}
 	if site.Name == mesaSite {

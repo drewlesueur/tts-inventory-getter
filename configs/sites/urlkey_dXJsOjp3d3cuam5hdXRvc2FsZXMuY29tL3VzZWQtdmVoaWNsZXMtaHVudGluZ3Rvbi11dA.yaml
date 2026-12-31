@@ -1,0 +1,18 @@
+name: url::www.jnautosales.com/used-vehicles-huntington-ut
+baseUrl: https://www.jnautosales.com/used-vehicles-huntington-ut
+requireCompleteInventory: true
+listPage:
+    totalSelector: .inventory-heading__count
+    waitSelectors: [.vehicle-item.js-vehicle-item]
+    cardSelector: .vehicle-item.js-vehicle-item
+    titleSelector: .js-vehicle-item-title
+    urlSelector: a.js-vehicle-item-link
+    priceSelector: .__final-price .price_value
+    mileageSelector: '.vehicle-highlights__additional-label:contains("Mileage") + .vehicle-highlights__additional-value'
+    imageSelector: img.js-vehicle-item-image
+    pagination:
+        maxPages: 30
+# The list's data-vuid identifies the listing. Dealer stock and VIN are on the detail page.
+detailPage:
+    vinSelector: 'table.fields td.name:contains("VIN") + td.value'
+    stockSelector: 'table.fields td.name:matches(^Stock$) + td.value'

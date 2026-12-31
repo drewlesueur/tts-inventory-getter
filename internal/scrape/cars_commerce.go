@@ -20,8 +20,6 @@ import (
 
 const CarsCommerceUnstockedInTransit = "CARS_COMMERCE_UNSTOCKED_IN_TRANSIT"
 
-var carsCommerceVIN = regexp.MustCompile(`^[A-HJ-NPR-Z0-9]{17}$`)
-var carsCommerceStockKey = regexp.MustCompile(`[^A-Z0-9]`)
 var carsCommerceTypeFilter = regexp.MustCompile(`^_dFR\[type\]\[[0-9]+\]$`)
 
 type carsCommerceListing struct {
@@ -282,7 +280,7 @@ func scrapeCarsCommerce(ctx context.Context, sourceURL string, site config.SiteC
 			item := NormalizeItem(sourceURL, carsCommerceItem(row))
 			vin := strings.ToUpper(strings.TrimSpace(row.VIN))
 			stock := normalizeStockID(row.Stock)
-			if !carsCommerceVIN.MatchString(vin) || validVINCandidate(vin) == "" || item.VIN != vin || item.URL == "" || seenVIN[vin] {
+			if !inventoryVINPattern.MatchString(vin) || validVINCandidate(vin) == "" || item.VIN != vin || item.URL == "" || seenVIN[vin] {
 				return fail(fmt.Errorf("missing or duplicate vehicle identity on Cars Commerce page %d", page))
 			}
 			seenVIN[vin] = true
@@ -293,7 +291,7 @@ func scrapeCarsCommerce(ctx context.Context, sourceURL string, site config.SiteC
 			stockKey := stock
 			if cfg.SkipUnstockedInTransit || cfg.ExcludeConflictingStock {
 				// Use the same stock key as the TapToSign importer.
-				stockKey = carsCommerceStockKey.ReplaceAllString(stock, "")
+				stockKey = inventoryStockSeparators.ReplaceAllString(stock, "")
 				if stockKey == "" || (cfg.SkipUnstockedInTransit && (stockKey == vin || stock == "NULL")) {
 					return fail(fmt.Errorf("missing assigned stock on Cars Commerce page %d", page))
 				}
@@ -320,7 +318,7 @@ func scrapeCarsCommerce(ctx context.Context, sourceURL string, site config.SiteC
 		// Reject every row with an ambiguous stock after checking all source pages.
 		usable := items[:0]
 		for _, item := range items {
-			stockKey := carsCommerceStockKey.ReplaceAllString(item.StockID, "")
+			stockKey := inventoryStockSeparators.ReplaceAllString(item.StockID, "")
 			if stockCounts[stockKey] > 1 {
 				conflicts = append(conflicts, model.StructuredError{
 					Code: "DUPLICATE_IDENTITY", ItemURL: item.URL,

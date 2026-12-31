@@ -23,6 +23,22 @@ type Fetcher interface {
 	Fetch(ctx context.Context, url string) (string, error)
 }
 
+// The old selector-only templates cannot establish a complete snapshot.
+// Check before discovery or cache lookup, including during a staged rollout.
+func ValidateListingTemplate(key string, site config.SiteConfig) error {
+	switch key {
+	case "url::fiuzamotors.com/newandusedcars":
+		if !site.DealerCarSearchGrid {
+			return fmt.Errorf("Fiuza Motors requires the DealerCarSearch grid template")
+		}
+	case "url::bentonnissan.com/cars/new-inventory":
+		if site.MotiveSearchKey == "" {
+			return fmt.Errorf("Benton Nissan requires the Motive search template")
+		}
+	}
+	return nil
+}
+
 type Resolver struct {
 	Loader   config.Loader
 	Discover *discovery.Client
@@ -44,13 +60,25 @@ func (r Resolver) Resolve(ctx context.Context, dealershipID, sourceURL string) (
 	if _, frankman := scrape.FrankmanInventoryScope(sourceURL); frankman {
 		return config.SiteConfig{Name: "frankman", BaseURL: sourceURL}, nil
 	}
+	if host := scrape.ServerListingHost(sourceURL); host != "" {
+		return config.SiteConfig{Name: host, BaseURL: sourceURL}, nil
+	}
 	// Carvin's listing API and WordPress metadata supply authoritative identities;
 	// DOM discovery picks up trade-in links and misses the stock numbers.
 	if config.IsCarvinATXInventoryURL(sourceURL) {
 		return config.SiteConfig{Name: "carvinatx", BaseURL: sourceURL}, nil
 	}
 	urlKey := cacheKeyForSourceURL(sourceURL)
-	if site, err := InventoryTemplate(r.Loader, sourceURL); err == nil {
+	site, loadErr := InventoryTemplate(r.Loader, sourceURL)
+	if err := ValidateListingTemplate(urlKey, site); err != nil {
+		return config.SiteConfig{}, err
+	}
+	if loadErr == nil {
+		// URL keys normally ignore query strings and ports. An explicit
+		// filter must never resolve to Benton's full new-vehicle search.
+		if site.MotiveSearchKey != "" && !config.IsBentonNewInventoryURL(sourceURL) {
+			return config.SiteConfig{}, fmt.Errorf("expected the unfiltered Benton Nissan new inventory URL")
+		}
 		// A persisted site template is user-managed configuration, not transient
 		// discovery output. Keep using it until it is explicitly updated/deleted.
 		return site, nil
@@ -110,6 +138,9 @@ func safeRender(ctx context.Context, browser Renderer, sourceURL string) (html s
 }
 
 func cacheKeyForSourceURL(sourceURL string) string {
+	if config.IsBentonNewInventoryURL(sourceURL) {
+		sourceURL = config.BentonNewInventory
+	}
 	u, err := url.Parse(config.InventoryListingURL(sourceURL))
 	if err != nil || u.Host == "" {
 		return "url::" + strings.ToLower(strings.TrimSpace(sourceURL))

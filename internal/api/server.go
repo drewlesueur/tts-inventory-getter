@@ -195,8 +195,8 @@ func (s *Server) handleScrapeOnce(w http.ResponseWriter, r *http.Request) {
 	cacheKey := scrapeOnceRequestKey(r, req)
 	_, frankman := scrape.FrankmanInventoryScope(req.SourceURL)
 	site, siteErr := s.resolveSiteConfig(diagnosticContext, req)
-	if !frankman {
-        if siteErr == nil && !site.RequiresLiveInventory() && s.serveWindowsInventory(w, r, req) { return }
+	if !frankman && sites.ValidateListingTemplate(sites.CacheKeyForSourceURL(req.SourceURL), site) == nil {
+        if siteErr == nil && !site.RequiresLiveInventory() && scrape.ServerListingHost(req.SourceURL) != "cardomemi.com" && s.serveWindowsInventory(w, r, req) { return }
 		existing, existingErr := s.store.FindByIdempotency(r.Context(), cacheKey)
 		if existingErr == nil {
 			fresh := isFreshScrapeCache(existing, time.Now().UTC())
@@ -275,8 +275,8 @@ func (s *Server) handleScrapeOnceAndResult(w http.ResponseWriter, r *http.Reques
 	cacheKey := scrapeOnceRequestKey(r, req)
 	_, frankman := scrape.FrankmanInventoryScope(req.SourceURL)
 	site, siteErr := s.resolveSiteConfig(diagnosticContext, req)
-	if !frankman {
-        if siteErr == nil && !site.RequiresLiveInventory() && s.serveWindowsInventory(w, r, req) { return }
+	if !frankman && sites.ValidateListingTemplate(sites.CacheKeyForSourceURL(req.SourceURL), site) == nil {
+        if siteErr == nil && !site.RequiresLiveInventory() && scrape.ServerListingHost(req.SourceURL) != "cardomemi.com" && s.serveWindowsInventory(w, r, req) { return }
 		existing, existingErr := s.store.FindByIdempotency(r.Context(), cacheKey)
 		if existingErr == nil {
 			fresh := isFreshScrapeCache(existing, time.Now().UTC())
@@ -654,11 +654,11 @@ func (s *Server) serveCacheOnlyScrapeOnce(w http.ResponseWriter, r *http.Request
     if len(triggers) > 0 { trigger = triggers[0] }
 	diagnosticContext, diagnostics := scrape.WithDiagnostics(r.Context())
 	template, _ := sites.InventoryTemplate(s.sites, sourceURL)
-	if template.RequiresLiveInventory() {
+	if template.RequiresLiveInventory() || scrape.ServerListingHost(sourceURL) == "cardomemi.com" {
 		if !s.isCacheOnly(sourceURL) {
 			return false
 		}
-		err := fmt.Errorf("Cache-only configuration prevents a fresh inventory pull")
+		err := errors.New(template.LiveInventoryConflict())
 		s.reportScrapeActivity(model.ScrapeResult{DealershipID: dealershipID, SourceURL: sourceURL, Status: model.RunStatusFailed, FailureReason: err.Error()}, trigger)
 		writeJSON(w, http.StatusConflict, s.failedDiagnosticResponse("LIVE_INVENTORY_REQUIRED", err, diagnostics, dealershipID, sourceURL))
 		return true
@@ -721,6 +721,10 @@ func (s *Server) shouldServeFromCache(ctx context.Context, rawURL string) bool {
 	if s.isCacheOnly(rawURL) {
 		return true
 	}
+	// An earlier generic scrape may have flagged the host or synced only page one.
+	if scrape.ServerListingHost(rawURL) != "" {
+		return false
+	}
 	protected, err := s.store.IsProtectedURL(ctx, rawURL)
 	if err != nil {
 		s.logger.Warn("protected url lookup failed", zap.String("url", rawURL), zap.Error(err))
@@ -761,7 +765,7 @@ func (s *Server) cachedInventoryFor(ctx context.Context, rawURL string) (store.C
 	if err == nil {
 		return cached, nil
 	}
-	if !errors.Is(err, store.ErrNotFound) {
+	if !errors.Is(err, store.ErrNotFound) || scrape.ServerListingHost(rawURL) != "" {
 		return store.CachedInventory{}, err
 	}
 	if cached, herr := s.store.GetCachedInventoryByHost(ctx, hostnameOf(rawURL)); herr == nil {
@@ -832,9 +836,15 @@ func (s *Server) handleScrapeRun(w http.ResponseWriter, r *http.Request) {
 	// bot-protected on this host) are served from the synced cache.
 	_, frankman := scrape.FrankmanInventoryScope(req.URL)
 	forceLive := frankman || (req.Options != nil && req.Options.ForceLive != nil && *req.Options.ForceLive)
+	key := sites.CacheKeyForSourceURL(req.URL)
 	template, _ := sites.InventoryTemplate(s.sites, req.URL)
-	if !forceLive && template.RequiresLiveInventory() && s.isCacheOnly(req.URL) {
-		err := fmt.Errorf("Cache-only configuration prevents a fresh inventory pull")
+	if err := sites.ValidateListingTemplate(key, template); err != nil {
+		runActivity.FailureReason = err.Error()
+		writeJSON(w, http.StatusConflict, runDiagnosticErrorResponse("SITE_CONFIG_NOT_FOUND", err, diagnostics, runActivity.ResultID))
+		return
+	}
+	if !forceLive && (template.RequiresLiveInventory() || scrape.ServerListingHost(req.URL) == "cardomemi.com") && s.isCacheOnly(req.URL) {
+		err := errors.New(template.LiveInventoryConflict())
 		runActivity.FailureReason = err.Error()
 		writeJSON(w, http.StatusConflict, runDiagnosticErrorResponse("LIVE_INVENTORY_REQUIRED", err, diagnostics, runActivity.ResultID))
 		return
@@ -937,7 +947,7 @@ func (s *Server) handleScrapeRun(w http.ResponseWriter, r *http.Request) {
 
 	// Hybrid mode: a failed live scrape never returns empty when a synced cache
 	// exists. Bot-blocked failures additionally flag the URL for cache-first.
-	if len(result.Items) == 0 && !frankman && !site.RequiresLiveInventory() {
+	if len(result.Items) == 0 && !frankman && !site.RequiresLiveInventory() && scrape.ServerListingHost(req.URL) == "" {
 		if isBotProtectionFailure(result.Errors) {
 			s.flagProtected(r.Context(), req.URL, firstErrorMessage(result.Errors))
 		}
@@ -970,6 +980,9 @@ func (s *Server) handleScrapeRun(w http.ResponseWriter, r *http.Request) {
 		"itemCount": len(result.Items),
 		"items":     result.Items,
 		"errors":    result.Errors,
+	}
+	if site.VerifiesListing() && result.AdvertisedTotal > 0 && result.AdvertisedTotal == len(result.Items) && len(result.Errors) == 0 {
+		payload["verifiedCount"] = result.AdvertisedTotal
 	}
 	if frankman {
 		payload["verifiedCount"] = len(result.Items)
@@ -1470,6 +1483,11 @@ func scrapeOnceRequestKey(r *http.Request, req ScrapeOnceRequest) string {
 		key = "scrape-once-exact|" + req.DealershipID + "|" + store.NormalizeURLKey(req.SourceURL)
 	}
 
+	// Do not reuse a previous generic first-page result for these adapters.
+	if scrape.ServerListingHost(req.SourceURL) != "" {
+		key = "server-listings-v2|" + key
+	}
+
 	// A successful preview must never replace a full scrape or another limit.
 	// Match applyCrawlLimits: a positive option overrides the supplied template.
 	limit := 0
@@ -1504,7 +1522,7 @@ func isFreshScrapeCache(result model.ScrapeResult, now time.Time) bool {
 }
 
 func isFreshScrapeCacheForSite(result model.ScrapeResult, site config.SiteConfig, now time.Time) bool {
-	// A previous HTML scrape cannot report the current in-transit exclusions.
+	// A previous HTML scrape cannot establish completeness for live-only sources.
 	if site.RequiresLiveInventory() {
 		return false
 	}
