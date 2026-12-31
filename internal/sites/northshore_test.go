@@ -77,3 +77,25 @@ func TestNorthshoreInventory(t *testing.T) {
 		t.Fatalf("repeated page should fail without returning a partial inventory: %d items, %v", len(partial.Items), partial.Errors)
 	}
 }
+
+func TestNorthshoreAvailabilityInPriceBlock(t *testing.T) {
+	const listing = "https://www.northshoreag.com/chattanooga-inventory.aspx"
+	site, err := InventoryTemplate(config.NewLoader("../../configs/sites"), listing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []string{"Sold", "Sale Pending"} {
+		t.Run(status, func(t *testing.T) {
+			html := fmt.Sprintf(`<div id="srp-vehicle-list"><div class="ebiz-viewport-item" vin-number="19UUB6F5XRA001909">
+				<h2 class="ebiz-vdp-title"><a href="/details-2024-acura-2694.html">2024 Acura TLX</a></h2>
+				<div class="stock">Stock #: 2694</div><div class="vin">VIN #: 19UUB6F5XRA001909</div>
+				<h3>Original MSRP $51,000</h3>
+				<div class="price-item active mt-3 mt-md-0"><h4>%s</h4></div>
+			</div></div>`, status)
+			items, errs := (scrape.DOMExtractor{}).Extract(context.Background(), html, listing, site)
+			if len(errs) != 0 || len(items) != 1 || items[0].Price != status {
+				t.Fatalf("expected price field %q, got %+v and errors %v", status, items, errs)
+			}
+		})
+	}
+}

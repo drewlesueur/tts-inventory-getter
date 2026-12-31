@@ -11,6 +11,19 @@ import (
 
 var northshoreTotal = regexp.MustCompile(`(?i)^([0-9][0-9,]*)\s+(?:used\s+|new\s+)?vehicles?\s+for sale\b`)
 
+func northshoreListingPrice(card *goquery.Selection, askingPrice string) string {
+	// The site renders availability in the price block without an Asking Price label.
+	for _, heading := range card.Find(".price-item.active h4").EachIter() {
+		switch strings.ToLower(clean(heading.Text())) {
+		case "sold":
+			return "Sold"
+		case "sale pending":
+			return "Sale Pending"
+		}
+	}
+	return extractBestPriceText(askingPrice)
+}
+
 // Northshore's next-page links move to /inventory.aspx. Keep the Chattanooga
 // location on every request because that path also serves the Nashville lot.
 func northshoreNextPage(pageURL string, doc *goquery.Document, selector string) []string {
