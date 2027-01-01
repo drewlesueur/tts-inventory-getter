@@ -1,0 +1,13 @@
+name: url::www.seinerbuickgmc.com/used-vehicles
+baseUrl: https://www.seinerbuickgmc.com/used-vehicles/
+listPage:
+    pagination:
+        maxPages: 20
+carsCommerce:
+    # Cars.com identifies Jerry Seiner Buick GMC Vegas as dealer 6057797.
+    ccid: "6057797"
+    # Public Cars Commerce website search key shared by existing site templates.
+    searchKey: "OQa8l7SzMctJyr5bhSG9jYvlGnZUQfgl"
+    vehicleType: Used
+    exactVehicleType: true
+    stockSortTieBreaker: true
